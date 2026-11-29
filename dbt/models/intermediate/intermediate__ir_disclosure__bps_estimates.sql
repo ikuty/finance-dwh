@@ -13,7 +13,9 @@
 --   不要(前期末と同じと仮定する)。
 -- - 前期末のBPSは、EDINETの直近の年次(period_endが決算短信の期末より前)のもの。
 -- - 株数の変化(自己株式の取得・消却・増資)は反映できない。そのため純資産が前期比
---   ±10%を超えて動いた行は推定せずNULL(estimate_status='ratio_out_of_range')にする。
+--   前期比が0.8倍未満または1.25倍超(-20%〜+25%の外)の行は推定せずNULL
+--   (estimate_status='ratio_out_of_range')にする。かつては±10%だったが、#106で幅を広げた
+--   (下記【#106】)。
 -- - 決算短信の財政状態の表に「1株当たり純資産」が載る(bps_actual)文書は、推定せずその値を
 --   直接使う(estimate_status='direct')。通期は#134、四半期・半期は#152。株数の変化も反映済み
 --   で、±10%の安全装置は不要(成長企業の通期が利益だけで+10%を超えて空になっていた)。
@@ -31,6 +33,13 @@
 --   だった。ずれの原因は、増資・自己株式取得などの株数の変化(推定は株数が同じと仮定)で、
 --   期末〜開示日の間に分割があった文書は全体で9件だけだった。誤抽出の再発に備え、直接値が
 --   推定と5倍超ずれる行を、警告のdbtテスト(assert_..._direct_plausible)で数える。
+-- - 【#106】安全装置を±10%から0.8〜1.25倍に広げた。J-Quantsの四半期の純資産÷発行株数を
+--   基準に、安全装置なしの推定値(bps_raw_estimate)の誤差を純資産比の帯ごとに見た(2026-11-29、
+--   本番parquet、四半期・半期の行)。現行のok(0.9〜1.1)は13,864行で5%以内65%・10%以内83%
+--   (基準が自己株式・少数株主持分を含むため、基準自体の誤差が大きい)。0.8〜0.9は536行で62%・79%、
+--   1.1〜1.25は1,381行で66%・84%と、okと同等。1.25〜1.5は291行で46%・66%、1.5〜2は23%・38%、
+--   2超は15%・20%と急に悪化する(増資等で株数が変わるため)。0.8未満(<0.7は62%・74%、
+--   0.7〜0.8は55%・67%)は帯が分かれ件数が少ないため、下限は0.8とした。
 --
 -- 精度の検証(2026-11-05、Mac Miniの実データ): J-Quantsの四半期BPS(正解として照合のみに
 -- 使用、推定には使っていない)229件との比較で、±10%内の209件は絶対誤差の中央値0.20%、
@@ -161,7 +170,7 @@ select
             then null
         when annual_bps is null or datediff('day', annual_period_end, period_end) not between 80 and 400
             then null
-        when abs(net_assets / net_assets_prior - 1) > 0.10
+        when net_assets / net_assets_prior not between 0.8 and 1.25
             then null
         when annual_cum_adj is null or period_end_cum_adj is null or period_end_cum_adj = 0
             then null
@@ -174,7 +183,7 @@ select
             then 'net_assets_missing'
         when annual_bps is null or datediff('day', annual_period_end, period_end) not between 80 and 400
             then 'no_prior_annual'
-        when abs(net_assets / net_assets_prior - 1) > 0.10
+        when net_assets / net_assets_prior not between 0.8 and 1.25
             then 'ratio_out_of_range'
         when annual_cum_adj is null or period_end_cum_adj is null or period_end_cum_adj = 0
             then 'no_adjustment_factor'

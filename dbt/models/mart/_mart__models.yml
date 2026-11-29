@@ -298,7 +298,7 @@ models:
           対象外。2026-11-05変更: BPSは年次にしか載らないため、直近の開示が四半期・半期だと
           NULLになっていた。決算短信の純資産から推定したBPS（intermediate__ir_disclosure__
           bps_estimates）を加え、各日で「期末が最も新しい」BPSを使う（pbr_basis参照）。
-          最新の期末の決算短信で純資産が前期比±10%超動いている銘柄は、古い年次のBPSを
+          最新の期末の決算短信で純資産が前期比0.8倍未満・1.25倍超動いている銘柄は、古い年次のBPSを
           繰り越さずNULLにする。
       - name: pbr_basis
         description: "PBRのBPSの出所。edinet（年次等のEDINET開示のBPS） / tanshin_estimated（決算短信の純資産からの推定BPS） / tanshin_direct（決算短信の財政状態の表に載る1株当たり純資産。通期・四半期・半期）。pbrがNULLの行はNULL。"
