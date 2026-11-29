@@ -194,7 +194,7 @@ models:
       決算短信（四半期・半期・通期）の純資産から推定した、期末時点の1株当たり純資産
       （BPS）（毎回フル rebuild、Parquet、2026-11-05新設）。BPSは年次にしか載らず、直近の
       開示が四半期・半期だとPBRがNULLになっていた問題への対応。前期末（年次）のBPSに、
-      同じ決算短信の当期末÷前期末の純資産の比を掛けて推定する。純資産が前期比±10%超
+      同じ決算短信の当期末÷前期末の純資産の比を掛けて推定する。純資産が前期比0.8倍未満・1.25倍超
       動いた行は株数の変化（増資・自己株式の取得）の影響が大きいため推定せず、
       estimate_status='ratio_out_of_range'とする。精度は元SQLのコメント参照
       （J-Quants 229件との照合で絶対誤差の中央値0.2%）。
@@ -206,11 +206,11 @@ models:
       - name: bps_estimated
         description: "推定BPS（決算短信の期末時点の株式数基準、period_end_cum_adjと対）。estimate_status='ok'または'direct'のときのみ値を持つ。"
       - name: bps_raw_estimate
-        description: "参考値: 年次BPS×調整比×純資産比（±10%の安全装置なし）。推定には使わない。直接値の健全性チェック（assert_..._direct_plausible）用。"
+        description: "参考値: 年次BPS×調整比×純資産比（純資産比の安全装置なし）。推定には使わない。直接値の健全性チェック（assert_..._direct_plausible）用。"
       - name: period_end_cum_adj
         description: "決算短信の期末日時点の累積調整係数（権利落ち日基準）。"
       - name: estimate_status
-        description: "direct（決算短信の財政状態の表に載る1株当たり純資産を直接使用。通期・四半期・半期） / ok（純資産比による推定） / ratio_out_of_range（純資産が前期比±10%超） / net_assets_missing / no_prior_annual / no_adjustment_factor。"
+        description: "direct（決算短信の財政状態の表に載る1株当たり純資産を直接使用。通期・四半期・半期） / ok（純資産比による推定） / ratio_out_of_range（純資産が前期比0.8倍未満・1.25倍超） / net_assets_missing / no_prior_annual / no_adjustment_factor。"
         data_tests:
           - not_null
           - accepted_values:
