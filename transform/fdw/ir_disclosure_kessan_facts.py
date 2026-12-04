@@ -346,6 +346,110 @@ def _tokenize_dividend(rest: str) -> list[str | None]:
     return out
 
 
+# 行が分かれた表の解釈(finance-dwh #165)。通常の解釈で1つも値が取れないときだけ使う。
+#   - 当期の実績がまだ無い(第1四半期など)表は、当期の行が期ラベルだけになる。
+#   - 期ラベルと数値、「（予想）」が別の行に分かれる。
+#   - 期ラベルの年の数字が「2 0 2 3年」のように空白で区切られる。
+_LABEL_ONLY_RE = re.compile(r"^(?:令和)?\d{1,4}年\d{1,2}月期(?:\s*[（(]予想[）)])?$")
+_NUMBERS_ONLY_RE = re.compile(r"^[△▲▼0-9,.\s％\-－―ー─—]+$")
+_FORECAST_MARK_RE = re.compile(r"^[（(]\s*予\s*想\s*[）)]$")
+_SPACED_YEAR_RE = re.compile(r"^(\d) (\d) (\d) (\d)年")
+# 外貨建て(円換算を括弧書き)や分割前後の換算を併記する表は、行の対応が取れないので解釈しない。
+_UNSUPPORTED_DIVIDEND_RE = re.compile(r"ドル|換算|^[（(]\s*[0-9△－―]")
+
+
+def _label_year(label: str) -> int:
+    return int(re.sub(r"^令和", "", label).split("年")[0])
+
+
+def _quarters_match_total(tokens: list[str | None]) -> bool:
+    """5スロットそろう行は、四半期の合計が「合計」と一致すること。円と銭が別の列に分かれた
+    表(「15 00」)などで列がずれた行を除く。"""
+    if len(tokens) < 5:
+        return True
+    *quarters, total = (float(t) if t is not None else 0.0 for t in tokens[:5])
+    return abs(sum(quarters) - total) < 0.011
+
+
+def _split_dividend_rows(
+    segment: list[str], period_type: str | None
+) -> tuple[list[list[str | None]], list[list[str | None]]] | None:
+    """行が分かれた配当表を(実績2行, 予想0〜1行)にする。対応が怪しければNone。"""
+    lines: list[str] = []
+    for raw in segment:
+        line = raw.strip()
+        if line.startswith(("(注", "（注")):
+            break
+        if _UNSUPPORTED_DIVIDEND_RE.search(line):
+            return None
+        lines.append(line)
+
+    rows: list[tuple[str, list[str | None]]] = []
+    has_forecast_mark = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = _PERIOD_ROW_RE.match(line)
+        if m:
+            rows.append((m.group("label"), _tokenize_dividend(m.group("rest"))))
+        elif _LABEL_ONLY_RE.match(line):
+            if i + 1 < len(lines) and _NUMBERS_ONLY_RE.match(lines[i + 1]):
+                rows.append((line, _tokenize_dividend(lines[i + 1])))
+                i += 1
+            else:
+                rows.append((line, []))
+        elif _FORECAST_MARK_RE.match(line):
+            has_forecast_mark = True
+        i += 1
+
+    forecast = [r for r in rows if "予想" in r[0]]
+    actual = [r for r in rows if "予想" not in r[0]]
+    if not forecast and has_forecast_mark and len(actual) == 3:
+        forecast, actual = actual[2:], actual[:2]
+    if len(actual) != 2 or len(forecast) > 1:
+        return None
+    (prior_label, prior), (cur_label, cur) = actual
+    cur_year = _label_year(cur_label)
+    # 年が連続していない行は、別の行を取り違えている。
+    if cur_year != _label_year(prior_label) + 1 or not prior:
+        return None
+    if forecast and _label_year(forecast[0][0]) not in (cur_year, cur_year + 1):
+        return None
+    if period_type == "annual" and not cur:
+        return None
+    if not (_quarters_match_total(prior) and _quarters_match_total(cur)):
+        return None
+    return [prior, cur], [tokens for _, tokens in forecast]
+
+
+def _put_dividend_rows(
+    out: dict[str, str | None],
+    period_type: str | None,
+    actual: list[list[str | None]],
+    forecast: list[list[str | None]],
+) -> None:
+    """実績2行(前期・当期)と予想0〜1行のトークンを、15列のスロットに入れる。"""
+
+    def put(prefix: str, slots: list[str], tokens: list[str | None]) -> None:
+        for slot, value in zip(slots, tokens):
+            out[f"dividend_{prefix}_{slot}"] = value
+
+    all_slots = list(_DIVIDEND_SLOTS)
+    prior, cur = actual
+    if len(prior) >= 5:
+        put("prior", all_slots, prior[:5])
+    n = _ELAPSED_SLOTS.get(period_type or "")
+    if n is not None and (len(cur) == n or len(cur) == 5 or (n == 5 and len(cur) > 5)):
+        put("cur", all_slots, cur[:5])
+    if forecast:
+        fc = forecast[0]
+        if period_type == "annual":
+            if len(fc) >= 5:
+                put("fcst", all_slots, fc[:5])
+        elif 2 <= len(fc) <= 5:
+            put("fcst", all_slots[5 - len(fc):], fc)
+
+
 def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str, str | None]:
     """「配当の状況」の表を、前期・当期・予想の各5スロット(15列)へ展開する。
 
@@ -362,15 +466,20 @@ def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str,
     普通配当と特別配当の内訳行等)、レイアウトを解釈できない行は、その行をNULLのままにする。
     """
     out: dict[str, str | None] = {}
-    for start in _find_dividend_heading_candidates(lines):
-        end = next(
+    # 年の数字が空白区切りの行は、次の節の見出し(「2 …」)と誤認されるので、先に詰める。
+    lines = [_SPACED_YEAR_RE.sub(r"\1\2\3\4年", line.strip()) for line in lines]
+    segments = [
+        lines[start + 1:next(
             (i for i in range(start + 1, min(len(lines), start + 40))
              if _NEXT_SECTION_RE.match(lines[i].strip())),
             min(len(lines), start + 40),
-        )
+        )]
+        for start in _find_dividend_heading_candidates(lines)
+    ]
+    for segment in segments:
         actual: list[list[str | None]] = []
         forecast: list[list[str | None]] = []
-        for line in lines[start + 1:end]:
+        for line in segment:
             m = _PERIOD_ROW_RE.match(line.strip())
             if not m:
                 continue
@@ -379,25 +488,15 @@ def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str,
         if len(actual) != 2 or len(forecast) > 1:
             continue
 
-        def put(prefix: str, slots: list[str], tokens: list[str | None]) -> None:
-            for slot, value in zip(slots, tokens):
-                out[f"dividend_{prefix}_{slot}"] = value
-
-        all_slots = list(_DIVIDEND_SLOTS)
-        prior, cur = actual
-        if len(prior) >= 5:
-            put("prior", all_slots, prior[:5])
-        n = _ELAPSED_SLOTS.get(period_type or "")
-        if n is not None and (len(cur) == n or len(cur) == 5 or (n == 5 and len(cur) > 5)):
-            put("cur", all_slots, cur[:5])
-        if forecast:
-            fc = forecast[0]
-            if period_type == "annual":
-                if len(fc) >= 5:
-                    put("fcst", all_slots, fc[:5])
-            elif 2 <= len(fc) <= 5:
-                put("fcst", all_slots[5 - len(fc):], fc)
+        _put_dividend_rows(out, period_type, actual, forecast)
         break
+    if out:
+        return out
+    for segment in segments:
+        rows = _split_dividend_rows(segment, period_type)
+        if rows is not None:
+            _put_dividend_rows(out, period_type, *rows)
+            break
     return out
 
 
