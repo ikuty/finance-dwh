@@ -966,3 +966,74 @@ def test_financial_table_without_unit_row_falls_back_to_four_column_bps() -> Non
 2025年８月期 12,625 3,967 31.4 440.28""")
     assert row.equity_ratio == "33.7"
     assert row.bps_actual == "482.62"
+
+
+def test_parse_dividend_table_q1_current_row_with_label_only() -> None:
+    out = _div(
+        """２．配当の状況
+2024年３月期 ― 0.00 ― 10.57 10.57
+2025年３月期
+2025年３月期(予想) 0.00 ― 10.57 10.57""",
+        "q1",
+    )
+    assert out["dividend_prior_total"] == "10.57"
+    assert out["dividend_fcst_total"] == "10.57"
+    assert out.get("dividend_cur_q1") is None
+
+
+def test_parse_dividend_table_numbers_and_forecast_mark_on_separate_lines() -> None:
+    out = _div(
+        """２．配当の状況
+2023年3月期 - 0.00 - 15.00 15.00 451 26.3 7.6
+2024年3月期
+- 7.00 - 13.00 20.00 604 27.4 7.1
+（予想）
+2025年3月期
+- 9.00 - 9.00 18.00 22.6
+（予想）
+（注）2024年3月期期末配当金の内訳：普通配当7円00銭 特別配当6円00銭""",
+        "annual",
+    )
+    assert out["dividend_prior_total"] == "15.00"
+    assert out["dividend_cur_total"] == "20.00"
+    assert out["dividend_fcst_total"] == "18.00"
+
+
+def test_parse_dividend_table_spaced_year_digits() -> None:
+    out = _div(
+        """２．配当の状況
+2 0 2 3年３月期 － 0.00 － 10.00 10.00 361 33.1 6.4
+2 0 2 4年３月期 － 0.00 － 13.50 13.50 485 32.9 7.8
+2 0 2 5年３月期
+－ 0.00 － 16.50 16.50 33.5
+（ 予 想 ）""",
+        "annual",
+    )
+    # 年の数字を詰めれば前期・当期は読める(予想の行は分かれたままなので対象外)。
+    assert out["dividend_prior_total"] == "10.00"
+    assert out["dividend_cur_total"] == "13.50"
+
+
+def test_parse_dividend_table_split_rows_skips_unsafe_layouts() -> None:
+    foreign = """２．配当の状況
+米ドル 米ドル 米ドル
+2024年３月期 0.09 0.15 0.24
+2025年３月期
+2025年３月期(予想) 0.10 0.15 0.25"""
+    gap_year = """２．配当の状況
+2024年３月期 - 0.00 - 27.00 27.00
+2026年３月期"""
+    assert _div(foreign, "q1") == {}
+    assert _div(gap_year, "q1") == {}
+
+
+def test_parse_dividend_table_split_rows_rejects_yen_sen_columns() -> None:
+    out = _div(
+        """２．配当の状況
+2023年3月期 ― ― ― 15 00 15 00 48 23.2 1.1
+2024年3月期 ― ― ― 18 00 18 00 58 28.4 1.2
+2025年3月期 ― ― ― 18 00 18 00
+（予想）""",
+        "annual",
+    )
+    assert out == {}
