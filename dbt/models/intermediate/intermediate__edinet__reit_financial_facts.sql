@@ -95,7 +95,8 @@ edinet_aggregated as (
 ),
 
 reit_ixbrl_relevant_facts as (
-    select docid, sec_code, file_date, edinet_code, period_end, element_id, value_num
+    select docid, sec_code, file_date, edinet_code, period_end, element_id, value_num,
+        context_id like 'Next%' as is_forecast
     from {{ ref('cleansed__ir_disclosure__reit_ixbrl_facts') }}
     where element_id in (
         'tse-re-t:NetIncomePerUnitREIT',
@@ -108,7 +109,8 @@ reit_ixbrl_relevant_facts as (
         'tse-re-t:NetAssets',
         'tse-re-t:OperatingIncome',
         'tse-re-t:OrdinaryIncome',
-        'tse-re-t:NetIncome'
+        'tse-re-t:NetIncome',
+        'tse-re-t:OperatingRevenuesREIT'
     )
     and context_id in (
         'CurrentYearInstant_NonConsolidatedMember_ResultMember',
@@ -117,7 +119,9 @@ reit_ixbrl_relevant_facts as (
         -- 期末日は決算期末の6ヶ月前（load_ir_disclosure_reit.compute_reit_period_end）で、
         -- 通期の期とは別の期になる。この書類のCurrentYear...はForecastMemberのみ。
         'CurrentAccumulatedQ2Instant_NonConsolidatedMember_ResultMember',
-        'CurrentAccumulatedQ2Duration_NonConsolidatedMember_ResultMember'
+        'CurrentAccumulatedQ2Duration_NonConsolidatedMember_ResultMember',
+        -- 次期の業績予想（通期型の決算短信のみ。中間決算短信にはNextYear...が無い）
+        'NextYearDuration_NonConsolidatedMember_ForecastMember'
     )
     and edinet_code is not null
     and period_end is not null
@@ -129,17 +133,33 @@ reit_ixbrl_aggregated as (
     select
         edinet_code,
         period_end,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetIncomePerUnitREIT' and value_num is not null) as net_income_per_unit,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetAssetsPerUnitREIT' and value_num is not null) as net_assets_per_unit,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as distribution_per_unit,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null) as distribution_in_excess_of_profit_per_unit,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as investment_units_outstanding,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as treasury_investment_units,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:TotalAssets' and value_num is not null) as total_assets,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetAssets' and value_num is not null) as net_assets,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as operating_income,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as ordinary_income,
-        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetIncome' and value_num is not null) as net_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetIncomePerUnitREIT' and value_num is not null) as net_income_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetAssetsPerUnitREIT' and value_num is not null) as net_assets_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as distribution_per_unit,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null),
+            case when bool_or(not is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT') then 0.0 end
+        ) as distribution_in_excess_of_profit_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as investment_units_outstanding,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null),
+            case when bool_or(not is_forecast and element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT') then 0.0 end
+        ) as treasury_investment_units,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:TotalAssets' and value_num is not null) as total_assets,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetAssets' and value_num is not null) as net_assets,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as operating_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as ordinary_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetIncome' and value_num is not null) as net_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OperatingRevenuesREIT' and value_num is not null) as operating_revenue,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OperatingRevenuesREIT' and value_num is not null) as forecast_operating_revenue,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as forecast_operating_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as forecast_ordinary_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:NetIncome' and value_num is not null) as forecast_net_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as forecast_distribution_per_unit,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null),
+            case when bool_or(is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT') then 0.0 end
+        ) as forecast_distribution_in_excess_of_profit_per_unit,
         arg_max(docid, file_date) as tanshin_docid,
         max(sec_code) as sec_code,
         min(file_date) as disclosed_date
@@ -168,6 +188,13 @@ select
     ria.distribution_in_excess_of_profit_per_unit,
     ria.investment_units_outstanding,
     ria.treasury_investment_units,
+    ria.operating_revenue,
+    ria.forecast_operating_revenue,
+    ria.forecast_operating_income,
+    ria.forecast_ordinary_income,
+    ria.forecast_net_income,
+    ria.forecast_distribution_per_unit,
+    ria.forecast_distribution_in_excess_of_profit_per_unit,
     cast(null as varchar) as sec_code,
     cast(null as date) as disclosed_date
 from target_docs td
@@ -195,6 +222,13 @@ select
     ria.distribution_in_excess_of_profit_per_unit,
     ria.investment_units_outstanding,
     ria.treasury_investment_units,
+    ria.operating_revenue,
+    ria.forecast_operating_revenue,
+    ria.forecast_operating_income,
+    ria.forecast_ordinary_income,
+    ria.forecast_net_income,
+    ria.forecast_distribution_per_unit,
+    ria.forecast_distribution_in_excess_of_profit_per_unit,
     ria.sec_code,
     ria.disclosed_date
 from reit_ixbrl_aggregated ria
