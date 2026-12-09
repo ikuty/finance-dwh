@@ -34,6 +34,16 @@
 --   無い銘柄は係数1.0。ETFと異なりREITの分割一覧(mufg_stock_splits)は株式と同じ
 --   データソースのため、網羅性の制約も同じ（kabu.com由来、検証手段なし）。
 --
+-- 決算短信だけの期（2026-12-09、#170項目2）: レイクのEDINET有報は2021-09-22提出分以降
+-- のため、それより前の期（387期・56 REIT、最古は2012-12）と、有報の提出前の最新期は
+-- EDINET書類が無い。この期は決算短信iXBRL（intermediate__edinet__reit_financial_
+-- factsのdoc_type_code IS NULLの行）だけで行を作り、source='tanshin'とする。
+--   - doc_id: 決算短信のdocid（EDINETのdoc_idとは別の空間）。
+--   - submit_date_time: 決算短信の開示日（0時）。period_type・period_startはNULL。
+--   - 金額は決算短信の百万円単位に丸められ、income_before_taxは決算短信に無くNULL。
+--   - 有報の提出後は、同じ期にEDINETの行が加わり、source='edinet'・最新の書類を代表値
+--     とする既存のlatest-non-null方式でそのまま合流する。
+--
 -- sec_code(2026-10-13修正): REITは書類一覧APIのsecCodeが常にnullのため、
 -- cleansed__edinet__report_periods経由のsec_code（periods.sec_code）が全件NULLに
 -- なっていた不具合を修正（事業会社のsec_codeはこの経路で問題なく取得できている
@@ -61,6 +71,13 @@ dei as (
     select doc_id, sec_code from {{ ref('intermediate__edinet__dei_facts') }}
 ),
 
+latest_names as (
+    select edinet_code, arg_max(filer_name, submit_date_time) as filer_name
+    from periods
+    where filer_name is not null
+    group by edinet_code
+),
+
 per_doc as (
     select
         p.doc_id,
@@ -71,6 +88,7 @@ per_doc as (
         p.period_start,
         p.period_end,
         p.submit_date_time,
+        true as has_edinet_doc,
         rf.total_assets,
         rf.net_assets,
         rf.operating_income,
@@ -86,6 +104,34 @@ per_doc as (
     from periods p
     left join dei d on d.doc_id = p.doc_id
     left join {{ ref('intermediate__edinet__reit_financial_facts') }} rf on rf.doc_id = p.doc_id
+
+    union all by name
+
+    select
+        rf.doc_id,
+        rf.edinet_code,
+        rf.sec_code,
+        n.filer_name,
+        cast(null as varchar) as period_type,
+        cast(null as date) as period_start,
+        rf.period_end,
+        cast(rf.disclosed_date as timestamp) as submit_date_time,
+        false as has_edinet_doc,
+        rf.total_assets,
+        rf.net_assets,
+        rf.operating_income,
+        rf.ordinary_income,
+        rf.income_before_tax,
+        rf.net_income,
+        rf.net_income_per_unit,
+        rf.net_assets_per_unit,
+        rf.distribution_per_unit,
+        rf.distribution_in_excess_of_profit_per_unit,
+        rf.investment_units_outstanding,
+        rf.treasury_investment_units
+    from {{ ref('intermediate__edinet__reit_financial_facts') }} rf
+    left join latest_names n on n.edinet_code = rf.edinet_code
+    where rf.doc_type_code is null
 ),
 
 agg as (
@@ -93,6 +139,7 @@ select
     edinet_code,
     period_end,
     min(submit_date_time) as first_submit_date_time,
+    case when bool_or(has_edinet_doc) then 'edinet' else 'tanshin' end as source,
     (list(doc_id order by submit_date_time desc))[1] as doc_id,
     (list(sec_code order by submit_date_time desc) filter (where sec_code is not null))[1] as sec_code,
     (list(filer_name order by submit_date_time desc) filter (where filer_name is not null))[1] as filer_name,
