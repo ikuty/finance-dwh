@@ -145,11 +145,25 @@ models:
       - name: distribution_per_unit
         description: "1口当たり分配金、利益超過分配金を除く(tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT)。"
       - name: distribution_in_excess_of_profit_per_unit
-        description: "1口当たり利益超過分配金(tse-re-t:DistributionsInExcessOfProfitPerUnitREIT)。"
+        description: "1口当たり利益超過分配金(tse-re-t:DistributionsInExcessOfProfitPerUnitREIT)。決算短信に項目があって値が無い（－）場合は0、項目自体が無い・決算短信が無い期はNULL。"
       - name: investment_units_outstanding
         description: "発行済投資口総数、自己投資口を含む(tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。"
       - name: treasury_investment_units
-        description: "自己投資口数(tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。"
+        description: "自己投資口数(tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。決算短信に項目があって値が無い（－）場合は0、項目自体が無い・決算短信が無い期はNULL。"
+      - name: operating_revenue
+        description: "営業収益(tse-re-t:OperatingRevenuesREIT)。決算短信の値で百万円単位に丸められる。決算短信が無い期はNULL。"
+      - name: forecast_operating_revenue
+        description: "次期の業績予想: 営業収益。その期の決算短信の予想（次期の決算短信が出れば、次期の行の実績と比べられる）。通期型の決算短信のみで、中間決算短信の期・決算短信が無い期はNULL。"
+      - name: forecast_operating_income
+        description: "次期の業績予想: 営業利益。"
+      - name: forecast_ordinary_income
+        description: "次期の業績予想: 経常利益。"
+      - name: forecast_net_income
+        description: "次期の業績予想: 当期純利益。"
+      - name: forecast_distribution_per_unit
+        description: "次期の業績予想: 1口当たり分配金（利益超過分配金を除く）。開示時点の口数基準。"
+      - name: forecast_distribution_in_excess_of_profit_per_unit
+        description: "次期の業績予想: 1口当たり利益超過分配金。決算短信に項目があって値が無い（－）場合は0、項目自体が無い期はNULL。"
 
   - name: intermediate__edinet__etf_financial_facts
     description: >

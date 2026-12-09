@@ -164,10 +164,103 @@ F1〜F4はいずれも、J-Quants API（第三者データ）との比較検証�
 | `distribution_in_excess_of_profit_per_unit` | 1口当たり利益超過分配金 | `tse-re-t:DistributionsInExcessOfProfitPerUnitREIT` |
 | `investment_units_outstanding` | 発行済投資口総数（自己投資口含む） | `tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT` |
 | `treasury_investment_units` | 自己投資口数 | `tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT` |
+| `operating_revenue` | 営業収益（決算短信、百万円単位） | `tse-re-t:OperatingRevenuesREIT` |
+| `forecast_operating_revenue` | 次期の業績予想: 営業収益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_operating_income` | 次期の業績予想: 営業利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_ordinary_income` | 次期の業績予想: 経常利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_net_income` | 次期の業績予想: 当期純利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_distribution_per_unit` | 次期の業績予想: 1口当たり分配金（利益超過分配金を除く） | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_distribution_in_excess_of_profit_per_unit` | 次期の業績予想: 1口当たり利益超過分配金 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
 
 `sec_code`: 書類一覧APIの`secCode`はREITでは常にNULLのため、
 `intermediate__edinet__dei_facts.sec_code`（DEI「証券コード、DEI」由来）で補う
 （2026-10-13修正、カバレッジ725件中696件=96%）。
+
+### 決算短信だけの期（`source='tanshin'`、#170項目2、2026-12-09）
+
+レイクのEDINET有報は2021-09-22提出分以降のため、それより前の期（約510期・56 REIT、
+最古は2016-07）と、有報の提出前の最新期にはEDINET書類が無い。この期は決算短信
+iXBRL（`tse-re-t:`タグ）だけで行を作り、`source='tanshin'`とする（それ以外は
+`'edinet'`、従来の627行）。
+
+- 金額（総資産・純資産・営業利益・経常利益・純利益）は決算短信の値（百万円単位に
+  丸められる）。`income_before_tax`は決算短信にタグが無くNULL。
+- `doc_id`は決算短信のdocid（EDINETのdoc_idとは別の空間）、`submit_date_time`は決算短信の
+  開示日、`period_type`・`period_start`はNULL。
+- 有報の提出後は同じ期にEDINETの行が加わり、既存のlatest-non-null方式で合流する
+  （`source`は`'edinet'`になる）。
+- 検証: 1,018行（edinet 627・tanshin 391）。既存627行の値・doc_id・提出日は不変、
+  キーの重複なし、分割調整後の1口当たり純資産の隣接期30%超の変動は2012年まで広げても0件。
+
+### 欠損の意味づけと決算短信の項目の追加（#170項目7、2026-12-09）
+
+- **利益超過分配・自己投資口の「無し」**: 決算短信のiXBRLは、値が無い（－）項目を`nil`で載せる。
+  項目があって`nil`なら**0**とし、項目自体が無い期・決算短信が無い期だけNULLにする
+  （以前は`nil`もNULLで、「無し」と「取れていない」の区別がつかなかった）。本番の再抽出後
+  1,110期のうち、利益超過分配は値あり552・`nil`546・項目なし12、自己投資口は値あり825（すべて0）・
+  `nil`285・項目なし0。
+- **営業収益**（`operating_revenue`）と**次期の業績予想**（営業収益・営業利益・経常利益・純利益・
+  1口当たり分配金・同利益超過分配金）を追加。予想は`NextYear…ForecastMember`の値で、通期型の
+  決算短信（1,116書類）のみ。中間決算短信（11書類）には次期の予想が無くNULL。予想の1口当たり
+  分配金は開示時点の口数基準のため、`split_factor_disclosed`で調整した`*_adjusted`を付ける。
+  次々期の予想は未追加。
+
+### 元の提出日（`first_submit_date_time`、#170項目8、2026-12-09）
+
+同じ期に元の書類（有報120・半期160）と訂正（130）がある期は74組あり、71期で訂正が最新の
+書類になる（`submit_date_time`が訂正の提出日、例: E24347の2021-07は元が2021-10-26、訂正が
+2022-12-27）。このうち抽出している項目（総資産・純資産・営業利益・経常利益・税引前利益・純利益）で
+元と訂正の値が違うものは0（3組は元の書類が404で取得できず、訂正から値が埋まる）。1口当たり指標は
+決算短信由来で影響を受けない。値は変わらないため訂正を採るままにし、`submit_date_time`は最新の
+書類の提出日のまま、**元の開示日を`first_submit_date_time`**（その期で最も古い書類の提出日）として
+追加した。開示時点を基準にする分析では`first_submit_date_time`を使う。
+EDINETの書類がある期は決算短信ではなくEDINETの書類の提出日（決算短信はそれより前に出ている）。
+
+### 同じ期に決算短信が複数ある場合（訂正・再提出、#170項目5、2026-12-09）
+
+同じ`edinet_code`×`period_end`に決算短信が2書類以上ある期（訂正・再提出、本番で24期）は、
+項目ごとに**開示日が最新の書類の値**を採る。以前は`max`で、訂正前の大きい値が残っていた
+（E31889の2023-01: EPS 2311→2240、1口当たり純資産 126,236→126,165。EDINETの純資産・純利益は
+訂正後の値と一致していた）。開示日（`disclosed_date`）は従来どおり最初の開示日。
+
+### 決算短信による金額の補完（`amounts_source`、#170項目3、2026-12-09）
+
+EDINET APIが書類本体を返さない（全形式404、2026-12-09再確認）有報・半期報告書があり、
+行はあっても財務項目が全てNULLになっていた（19書類。最初の期18行・訂正有報1行・半期1行）。
+EDINETの値が無い金額（総資産・純資産・営業利益・経常利益・純利益）だけを、同じ期の
+決算短信iXBRLの値（百万円単位に丸められる）で埋め、`amounts_source`で出所を示す。
+
+- EDINETの値がある行は変えない（`amounts_source='edinet'`）。
+- 補完されたのは17行。残る2行（E14273 の2023-06、E26300 の2021-07）は決算短信も
+  無く、NULLのまま（`amounts_source`もNULL）。
+- `income_before_tax`は決算短信にタグが無く、補完されない。
+
+### REIT決算短信の期末日の取り出し（#170項目4、2026-12-09）
+
+決算短信iXBRLの期末日（`period_end`）はJPXのタイトルから求める。事業会社と共有の解析
+（「YYYY年M月期」「令和N年M月期」のみ）では、REITの次のタイトルで期末日が取れず、決算短信
+があるのにマートの1口当たり指標が空になっていた（137書類）。REIT専用の解析
+（`load_ir_disclosure_reit.compute_reit_period_end`）で次を直した（事業会社の解析は変えない）:
+
+- 平成表記（「平成29年８月期」）、空白入り（「2024年 2月期」）、「月」抜け（「2025年2期」）、
+  「期」抜け（「2022年１月決算短信」）。
+- 中間決算短信（「2023年12月期 中間決算短信」、年1回決算＋中間のREIT）は決算期末の6ヶ月前。
+  中間決算短信の当期は`CurrentAccumulatedQ2…_ResultMember`のcontextで、これも読む。
+- タイトルの年の誤記（「2023年1月期」を2024-03-15に開示、「2012年12月期」を2022-02-18に開示）は、
+  期末日が開示日より後・300日より前なら、月だけ使って開示日以前で最も近い月末にする。
+  誤記のままだと前年同期と期末日が重なり、2書類の値が混ざっていた（E32253の2023-01・2023-07）。
+
+期末日の取り出し方（2026-12-09更新、#170項目4の残り）: iXBRL内の当期contextの終了日
+（通期は`CurrentYear…`、中間決算短信は`CurrentAccumulatedQ2…`の`ResultMember`）を優先し、
+取れないときだけ上のタイトル解析に戻る（`load_ir_disclosure_reit.resolve_period_end`）。
+初回が10ヶ月の変則期（E40695の中間は2025-09-30、タイトルからは2025-07-31になる）も
+正しく取れる。本番1,140書類で、contextから取れなかったものは0件、タイトル解析と一致しない
+ものはE40695の1件だけ（上の年の誤記の補正がcontextと一致することの裏づけにもなった）。
+
+効果（本番データで検証）: 1口当たり指標が空の行が53→31。既存の値が変わるのは、混ざっていた
+E32253の2行だけ。残る31行のうち、決算短信がJPXに無い（合併済み）REITが20行、E33700（レイクの
+ファイルが0バイト）が9行、E14207（JPXのタイトルが「決算期」で取得対象外）・E40695（初回が10ヶ月の
+変則期）が各1行。既存データは `flows.reextract_ir_disclosure_reit_period_end` で作り直す。
 
 ### 投資口分割の調整（#170、2026-12-09）
 

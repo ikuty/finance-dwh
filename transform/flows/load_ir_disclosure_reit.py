@@ -18,17 +18,20 @@ period_end(書類単位、全ファクト行に複製): REITの決算短信タ�
 「YYYY年M月期」パターンを使うため、ir_disclosure_kessan_facts.parse_fiscal_year_end/
 compute_period_endをそのまま再利用できる。REITには四半期決算短信が無く(確認済み、
 services/ir-disclosure-dl/docs/reit_support_design.md@finance-lake参照)、タイトルの
-「期」がそのまま開示対象期間そのものを指すため、period_type="annual"固定でオフセット
-0ヶ月として計算する(四半期オフセットの分岐は不要)。EDINET側のintermediate__edinet__
+「期」がそのまま開示対象期間そのものを指すため、period_type="annual"として
+オフセット0ヶ月で計算する(四半期オフセットの分岐は不要)。ただし「中間決算短信」を出す
+REIT(年1回決算、2026-12-09に実機確認)は6ヶ月前(q2_half)で計算する。EDINET側のintermediate__edinet__
 reit_financial_facts(Phase 3)が、この列でEDINETのperiod_endと結合する。
 """
 
 from __future__ import annotations
 
+import calendar
 import datetime
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 import duckdb
@@ -44,6 +47,33 @@ LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
 LOOKBACK_DAYS = int(os.environ.get("LANDING_LOOKBACK_DAYS", "7"))
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
+
+# REITの決算短信タイトルは事業会社より表記ゆれが多く、parse_fiscal_year_end（事業会社と
+# 共有、「YYYY年M月期」「令和N年M月期」のみ）では期末日が取れない（2026-12-09、#170
+# 項目4。決算短信のiXBRLがあるのに期末日がNULLで、マートの1口当たり指標が空になった。
+# 137書類）。REIT専用に次の形を追加で受ける（事業会社の解析は変えない）:
+#   - 平成N年M月期（「平成29年８月期」、2016〜2018年の書類）
+#   - 空白入り（「2024年 2月期」「2026 年2 月期」）
+#   - 「月」抜け（「2025年2期」）、「期」抜け（「2022年１月決算短信」）
+_REIT_ERA_RE = re.compile(r"(?P<era>令和|平成)\s*(?P<era_year>\d{1,2})\s*年\s*(?P<month>\d{1,2})\s*月\s*期")
+_REIT_FYE_RE = re.compile(r"(?P<year>\d{4})\s*年\s*(?P<month>\d{1,2})\s*月\s*期")
+_REIT_FYE_NO_MONTH_MARK_RE = re.compile(r"(?P<year>\d{4})\s*年\s*(?P<month>\d{1,2})\s*期")
+_REIT_FYE_NO_PERIOD_MARK_RE = re.compile(r"(?P<year>\d{4})\s*年\s*(?P<month>\d{1,2})\s*月\s*決算")
+
+
+def parse_reit_fiscal_year_end(title: str) -> tuple[int, int] | None:
+    """REIT決算短信のタイトルから決算期末の(西暦年, 月)を返す。見つからなければNone。"""
+    m = _REIT_ERA_RE.search(title)
+    if m:
+        base = 2018 if m.group("era") == "令和" else 1988
+        return (base + int(m.group("era_year")), int(m.group("month")))
+    for pattern in (_REIT_FYE_RE, _REIT_FYE_NO_MONTH_MARK_RE, _REIT_FYE_NO_PERIOD_MARK_RE):
+        m = pattern.search(title)
+        if m:
+            month = int(m.group("month"))
+            if 1 <= month <= 12:
+                return (int(m.group("year")), month)
+    return kessan_facts_stage.parse_fiscal_year_end(title)
 
 
 def _is_reit_ixbrl_json(path: Path) -> bool:
@@ -61,6 +91,44 @@ def _is_valid_part(path: Path) -> bool:
     """part.parquetが存在し、かつ空でないか(load_jpx_stq.pyと同じ理由:
     電源断でrenameだけ完了し中身が定着しなかった0バイトファイル対策)。"""
     return path.exists() and path.stat().st_size > 0
+
+
+def compute_reit_period_end(title: str, file_date: str | None = None) -> str | None:
+    """REIT決算短信のタイトルから期間末日(YYYY-MM-DD)を返す。取れなければNone。
+
+    中間決算短信（「2023年12月期 中間決算短信」、年1回決算＋中間のREIT、実機確認:
+    ジャパン・ホテル・リート）は、決算期末の6ヶ月前が期間末日。通期と同じ「annual」で
+    計算すると期末日が通期とぶつかり、別の期の値が混ざる。
+
+    タイトルの年の誤記（「2023年1月期」を2024-03-15に開示、「2012年12月期」を2022-02-18に
+    開示、スターアジア・マリモで実機確認）への対策: 決算短信は期末日の後、数ヶ月以内に開示
+    される。file_date(開示日、YYYY-MM-DD)が分かるとき、タイトルから求めた期末日が開示日より
+    後、または300日より前なら年の誤記とみなし、その月の末日のうち開示日以前で最も近い日にする。
+    誤記を直さないと、別の期（前年同期）と期末日が重なり、2書類の値が混ざる。"""
+    fye = parse_reit_fiscal_year_end(title)
+    if not fye:
+        return None
+    period_type = "q2_half" if "中間" in title else "annual"
+    period_end = kessan_facts_stage.compute_period_end(fye[0], fye[1], period_type)
+    if period_end is None or not file_date:
+        return period_end
+    disclosed = datetime.date.fromisoformat(file_date)
+    end = datetime.date.fromisoformat(period_end)
+    if end <= disclosed and (disclosed - end).days <= 300:
+        return period_end
+    year = disclosed.year
+    while True:
+        last_day = calendar.monthrange(year, end.month)[1]
+        candidate = datetime.date(year, end.month, last_day)
+        if candidate <= disclosed:
+            return candidate.isoformat()
+        year -= 1
+
+
+def resolve_period_end(html: str, title: str, file_date: str) -> str | None:
+    """期間末日。iXBRLの当期contextの終了日を優先し、取れなければタイトルから求める
+    （compute_reit_period_end）。"""
+    return ixbrl_stage.parse_current_period_end(html) or compute_reit_period_end(title, file_date)
 
 
 def disk_dates(lake_root: Path) -> set[str]:
@@ -174,9 +242,8 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
         # 空間になるが、REIT側はedinet_code×period単位で結合する設計のため問題ない)。
         docid = ixbrl_path.with_suffix("").name
         title = meta.get("jpx_title") or ""
-        fye = kessan_facts_stage.parse_fiscal_year_end(title)
-        period_end = kessan_facts_stage.compute_period_end(fye[0], fye[1], "annual") if fye else None
         html = ixbrl_path.read_text(encoding="utf-8", errors="ignore")
+        period_end = resolve_period_end(html, title, date)
         facts = ixbrl_stage.parse_facts(html)
         for fact in facts:
             file_dates.append(date)
