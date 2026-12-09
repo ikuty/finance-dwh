@@ -164,6 +164,13 @@ F1〜F4はいずれも、J-Quants API（第三者データ）との比較検証�
 | `distribution_in_excess_of_profit_per_unit` | 1口当たり利益超過分配金 | `tse-re-t:DistributionsInExcessOfProfitPerUnitREIT` |
 | `investment_units_outstanding` | 発行済投資口総数（自己投資口含む） | `tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT` |
 | `treasury_investment_units` | 自己投資口数 | `tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT` |
+| `operating_revenue` | 営業収益（決算短信、百万円単位） | `tse-re-t:OperatingRevenuesREIT` |
+| `forecast_operating_revenue` | 次期の業績予想: 営業収益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_operating_income` | 次期の業績予想: 営業利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_ordinary_income` | 次期の業績予想: 経常利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_net_income` | 次期の業績予想: 当期純利益 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_distribution_per_unit` | 次期の業績予想: 1口当たり分配金（利益超過分配金を除く） | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
+| `forecast_distribution_in_excess_of_profit_per_unit` | 次期の業績予想: 1口当たり利益超過分配金 | `tse-re-t:` の `NextYear…ForecastMember` コンテキスト |
 
 `sec_code`: 書類一覧APIの`secCode`はREITでは常にNULLのため、
 `intermediate__edinet__dei_facts.sec_code`（DEI「証券コード、DEI」由来）で補う
@@ -184,6 +191,19 @@ iXBRL（`tse-re-t:`タグ）だけで行を作り、`source='tanshin'`とする�
   （`source`は`'edinet'`になる）。
 - 検証: 1,018行（edinet 627・tanshin 391）。既存627行の値・doc_id・提出日は不変、
   キーの重複なし、分割調整後の1口当たり純資産の隣接期30%超の変動は2012年まで広げても0件。
+
+### 欠損の意味づけと決算短信の項目の追加（#170項目7、2026-12-09）
+
+- **利益超過分配・自己投資口の「無し」**: 決算短信のiXBRLは、値が無い（－）項目を`nil`で載せる。
+  項目があって`nil`なら**0**とし、項目自体が無い期・決算短信が無い期だけNULLにする
+  （以前は`nil`もNULLで、「無し」と「取れていない」の区別がつかなかった）。本番の再抽出後
+  1,110期のうち、利益超過分配は値あり552・`nil`546・項目なし12、自己投資口は値あり825（すべて0）・
+  `nil`285・項目なし0。
+- **営業収益**（`operating_revenue`）と**次期の業績予想**（営業収益・営業利益・経常利益・純利益・
+  1口当たり分配金・同利益超過分配金）を追加。予想は`NextYear…ForecastMember`の値で、通期型の
+  決算短信（1,116書類）のみ。中間決算短信（11書類）には次期の予想が無くNULL。予想の1口当たり
+  分配金は開示時点の口数基準のため、`split_factor_disclosed`で調整した`*_adjusted`を付ける。
+  次々期の予想は未追加。
 
 ### 同じ期に決算短信が複数ある場合（訂正・再提出、#170項目5、2026-12-09）
 

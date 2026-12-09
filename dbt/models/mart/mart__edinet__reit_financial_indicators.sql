@@ -101,7 +101,14 @@ per_doc as (
         rf.distribution_per_unit,
         rf.distribution_in_excess_of_profit_per_unit,
         rf.investment_units_outstanding,
-        rf.treasury_investment_units
+        rf.treasury_investment_units,
+        rf.operating_revenue,
+        rf.forecast_operating_revenue,
+        rf.forecast_operating_income,
+        rf.forecast_ordinary_income,
+        rf.forecast_net_income,
+        rf.forecast_distribution_per_unit,
+        rf.forecast_distribution_in_excess_of_profit_per_unit
     from periods p
     left join dei d on d.doc_id = p.doc_id
     left join {{ ref('intermediate__edinet__reit_financial_facts') }} rf on rf.doc_id = p.doc_id
@@ -130,7 +137,14 @@ per_doc as (
         rf.distribution_per_unit,
         rf.distribution_in_excess_of_profit_per_unit,
         rf.investment_units_outstanding,
-        rf.treasury_investment_units
+        rf.treasury_investment_units,
+        rf.operating_revenue,
+        rf.forecast_operating_revenue,
+        rf.forecast_operating_income,
+        rf.forecast_ordinary_income,
+        rf.forecast_net_income,
+        rf.forecast_distribution_per_unit,
+        rf.forecast_distribution_in_excess_of_profit_per_unit
     from {{ ref('intermediate__edinet__reit_financial_facts') }} rf
     left join latest_names n on n.edinet_code = rf.edinet_code
     where rf.doc_type_code is null
@@ -160,7 +174,14 @@ select
     (list(distribution_per_unit order by submit_date_time desc) filter (where distribution_per_unit is not null))[1] as distribution_per_unit,
     (list(distribution_in_excess_of_profit_per_unit order by submit_date_time desc) filter (where distribution_in_excess_of_profit_per_unit is not null))[1] as distribution_in_excess_of_profit_per_unit,
     (list(investment_units_outstanding order by submit_date_time desc) filter (where investment_units_outstanding is not null))[1] as investment_units_outstanding,
-    (list(treasury_investment_units order by submit_date_time desc) filter (where treasury_investment_units is not null))[1] as treasury_investment_units
+    (list(treasury_investment_units order by submit_date_time desc) filter (where treasury_investment_units is not null))[1] as treasury_investment_units,
+    (list(operating_revenue order by submit_date_time desc) filter (where operating_revenue is not null))[1] as operating_revenue,
+    (list(forecast_operating_revenue order by submit_date_time desc) filter (where forecast_operating_revenue is not null))[1] as forecast_operating_revenue,
+    (list(forecast_operating_income order by submit_date_time desc) filter (where forecast_operating_income is not null))[1] as forecast_operating_income,
+    (list(forecast_ordinary_income order by submit_date_time desc) filter (where forecast_ordinary_income is not null))[1] as forecast_ordinary_income,
+    (list(forecast_net_income order by submit_date_time desc) filter (where forecast_net_income is not null))[1] as forecast_net_income,
+    (list(forecast_distribution_per_unit order by submit_date_time desc) filter (where forecast_distribution_per_unit is not null))[1] as forecast_distribution_per_unit,
+    (list(forecast_distribution_in_excess_of_profit_per_unit order by submit_date_time desc) filter (where forecast_distribution_in_excess_of_profit_per_unit is not null))[1] as forecast_distribution_in_excess_of_profit_per_unit
 from per_doc
 group by edinet_code, period_end
 ),
@@ -200,6 +221,9 @@ select
     a.distribution_in_excess_of_profit_per_unit * f.split_factor_period_end
         as distribution_in_excess_of_profit_per_unit_adjusted,
     a.investment_units_outstanding / f.split_factor_period_end as investment_units_outstanding_adjusted,
-    a.treasury_investment_units / f.split_factor_period_end as treasury_investment_units_adjusted
+    a.treasury_investment_units / f.split_factor_period_end as treasury_investment_units_adjusted,
+    a.forecast_distribution_per_unit * f.split_factor_disclosed as forecast_distribution_per_unit_adjusted,
+    a.forecast_distribution_in_excess_of_profit_per_unit * f.split_factor_disclosed
+        as forecast_distribution_in_excess_of_profit_per_unit_adjusted
 from agg a
 join factors f using (edinet_code, period_end)
