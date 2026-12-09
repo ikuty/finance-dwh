@@ -27,7 +27,7 @@
 --   開示対象期間そのものを指すため、半期報告書相当のラベル分岐は不要）。
 
 -- 決算短信だけにある期の行（2026-12-09、#170項目2）: EDINET有報がレイクに無い期
--- （2021-09-22提出分より前の387期・56 REIT、最古は2012-12。および有報の提出前の最新期）も
+-- （2021-09-22提出分より前の約510期・56 REIT、最古は2016-07。および有報の提出前の最新期）も
 -- 決算短信iXBRLには存在する。そこで、edinet_code×period_endに対応するEDINET書類が
 -- 無い決算短信の期を、doc_id=決算短信のdocid・doc_type_code=NULLの行として追加する
 -- （絶対額は決算短信のtse-re-t:タグ、百万円単位に丸められている。税引前当期純利益に
@@ -112,7 +112,12 @@ reit_ixbrl_relevant_facts as (
     )
     and context_id in (
         'CurrentYearInstant_NonConsolidatedMember_ResultMember',
-        'CurrentYearDuration_NonConsolidatedMember_ResultMember'
+        'CurrentYearDuration_NonConsolidatedMember_ResultMember',
+        -- 中間決算短信（年1回決算+中間のREIT、ジャパン・ホテル・リート等11書類）の当期。
+        -- 期末日は決算期末の6ヶ月前（load_ir_disclosure_reit.compute_reit_period_end）で、
+        -- 通期の期とは別の期になる。この書類のCurrentYear...はForecastMemberのみ。
+        'CurrentAccumulatedQ2Instant_NonConsolidatedMember_ResultMember',
+        'CurrentAccumulatedQ2Duration_NonConsolidatedMember_ResultMember'
     )
     and edinet_code is not null
     and period_end is not null
