@@ -125,6 +125,12 @@ def compute_reit_period_end(title: str, file_date: str | None = None) -> str | N
         year -= 1
 
 
+def resolve_period_end(html: str, title: str, file_date: str) -> str | None:
+    """期間末日。iXBRLの当期contextの終了日を優先し、取れなければタイトルから求める
+    （compute_reit_period_end）。"""
+    return ixbrl_stage.parse_current_period_end(html) or compute_reit_period_end(title, file_date)
+
+
 def disk_dates(lake_root: Path) -> set[str]:
     """レイクにir-disclosure-dlのREIT決算短信iXBRLメタデータJSONが存在する日。"""
     base = lake_root / "ir-disclosure-dl" / "raw"
@@ -236,8 +242,8 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
         # 空間になるが、REIT側はedinet_code×period単位で結合する設計のため問題ない)。
         docid = ixbrl_path.with_suffix("").name
         title = meta.get("jpx_title") or ""
-        period_end = compute_reit_period_end(title, date)
         html = ixbrl_path.read_text(encoding="utf-8", errors="ignore")
+        period_end = resolve_period_end(html, title, date)
         facts = ixbrl_stage.parse_facts(html)
         for fact in facts:
             file_dates.append(date)

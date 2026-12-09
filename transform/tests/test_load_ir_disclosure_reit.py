@@ -289,3 +289,18 @@ def test_compute_reit_period_end_keeps_plausible_title_period() -> None:
     assert m.compute_reit_period_end("2023年12月期 決算短信（ＲＥＩＴ）", "2024-02-21") == "2023-12-31"
     assert m.compute_reit_period_end("2023年1月期 決算短信", None) == "2023-01-31"
     assert m.compute_reit_period_end("投資口の分割について", "2024-03-15") is None
+
+
+def test_load_one_prefers_period_end_from_ixbrl_context_over_title(tmp_path: Path) -> None:
+    lake, landing = tmp_path / "lake", tmp_path / "landing"
+    ctx = (
+        '<xbrli:context id="CurrentAccumulatedQ2Instant_NonConsolidatedMember_ResultMember">'
+        "<xbrli:period><xbrli:instant>2025-09-30</xbrli:instant></xbrli:period></xbrli:context>"
+    )
+    j = make_reit_ixbrl(lake, "2025-11-17", "E40695", "pa", "xa", ixbrl_html=ctx + _SAMPLE_IXBRL)
+    meta = json.loads(j.read_text(encoding="utf-8"))
+    meta["jpx_title"] = "2026年1月期 中間決算短信（ＲＥＩＴ）"  # タイトルからは2025-07-31になる
+    j.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    m.load_one(lake, landing, "2025-11-17")
+    rows = parquet_rows(landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2025-11-17" / "part.parquet")
+    assert {r[4] for r in rows} == {"2025-09-30"}
