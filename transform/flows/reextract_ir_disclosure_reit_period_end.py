@@ -34,6 +34,11 @@ LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
 
 
+def _expected_period_end(ixbrl_path: Path, meta: dict[str, str], date: str) -> str | None:
+    html = ixbrl_path.read_text(encoding="utf-8", errors="ignore")
+    return loader.resolve_period_end(html, meta.get("jpx_title") or "", date)
+
+
 def dates_needing_update(lake_root: Path, landing_root: Path) -> list[str]:
     """保存済みのperiod_endが現在のタイトル解析の結果と違う書類、またはlandingに無い書類を
     含む日付(YYYY-MM-DD)。(NULLが埋まる書類、中間決算短信・年の誤記の期末日が変わる書類、
@@ -54,7 +59,7 @@ def dates_needing_update(lake_root: Path, landing_root: Path) -> list[str]:
             con.close()
         for path, meta in loader._reit_ixbrl_paths(lake_root, date):
             docid = path.with_suffix("").name
-            expected = loader.compute_reit_period_end(meta.get("jpx_title") or "", date)
+            expected = _expected_period_end(path, meta, date)
             # landingに無い書類（レイクのファイルを後から取り直した分）も作り直す対象
             if docid not in stored or stored[docid] != expected:
                 out.append(date)
@@ -79,7 +84,7 @@ def summarize(lake_root: Path, landing_root: Path, dates: list[str]) -> tuple[in
             con.close()
         for path, meta in loader._reit_ixbrl_paths(lake_root, date):
             docid = path.with_suffix("").name
-            new = loader.compute_reit_period_end(meta.get("jpx_title") or "", date)
+            new = _expected_period_end(path, meta, date)
             old = stored.get(docid)
             if new is None:
                 unresolved += 1
