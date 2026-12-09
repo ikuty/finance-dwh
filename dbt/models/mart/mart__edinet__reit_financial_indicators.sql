@@ -35,7 +35,7 @@
 --   データソースのため、網羅性の制約も同じ（kabu.com由来、検証手段なし）。
 --
 -- 決算短信だけの期（2026-12-09、#170項目2）: レイクのEDINET有報は2021-09-22提出分以降
--- のため、それより前の期（387期・56 REIT、最古は2012-12）と、有報の提出前の最新期は
+-- のため、それより前の期（約510期・56 REIT、最古は2016-07）と、有報の提出前の最新期は
 -- EDINET書類が無い。この期は決算短信iXBRL（intermediate__edinet__reit_financial_
 -- factsのdoc_type_code IS NULLの行）だけで行を作り、source='tanshin'とする。
 --   - doc_id: 決算短信のdocid（EDINETのdoc_idとは別の空間）。

@@ -197,3 +197,95 @@ def test_load_one_skips_non_reit_metadata_in_same_day(tmp_path: Path) -> None:
     n = m.load_one(lake, landing, "2026-09-17")
 
     assert n == 1  # 事業会社向け(ixbrl_url無し)はカウントされない
+
+
+# --- parse_reit_fiscal_year_end (#170項目4: 実機のタイトル表記ゆれ) -------------------------
+
+
+def test_parse_reit_fiscal_year_end_standard_titles_unchanged() -> None:
+    assert m.parse_reit_fiscal_year_end("2026年8月期 決算短信（ＲＥＩＴ）") == (2026, 8)
+    assert m.parse_reit_fiscal_year_end("2026年５月期　決算短信（ＲＥＩＴ）") == (2026, 5)
+    assert m.parse_reit_fiscal_year_end("令和８年10月期 決算短信") == (2026, 10)
+
+
+def test_parse_reit_fiscal_year_end_heisei_era() -> None:
+    assert m.parse_reit_fiscal_year_end("平成29年８月期 決算短信（ＲＥＩＴ）") == (2017, 8)
+    assert m.parse_reit_fiscal_year_end("平成30年２月期  決算短信（ＲＥＩＴ）") == (2018, 2)
+    assert m.parse_reit_fiscal_year_end("平成28年12月期　決算短信（ＲＥＩＴ）") == (2016, 12)
+
+
+def test_parse_reit_fiscal_year_end_spaces() -> None:
+    assert m.parse_reit_fiscal_year_end("2024年 2月期 決算短信（REIT）") == (2024, 2)
+    assert m.parse_reit_fiscal_year_end("2026 年2 月期 決算短信（ＲＥＩＴ）") == (2026, 2)
+    assert m.parse_reit_fiscal_year_end("（訂正・数値データ訂正）「2018年 8月期 決算短信（ＲＥＩＴ）」") == (2018, 8)
+
+
+def test_parse_reit_fiscal_year_end_missing_month_mark() -> None:
+    assert m.parse_reit_fiscal_year_end("2025年2期 決算短信（ＲＥＩＴ）") == (2025, 2)
+    assert m.parse_reit_fiscal_year_end("2021年8期 決算短信（ＲＥＩＴ）") == (2021, 8)
+
+
+def test_parse_reit_fiscal_year_end_missing_period_mark() -> None:
+    assert m.parse_reit_fiscal_year_end("2022年１月決算短信（REIT）") == (2022, 1)
+
+
+def test_parse_reit_fiscal_year_end_irregular_and_invalid_stay_none() -> None:
+    assert m.parse_reit_fiscal_year_end("2026年5月8日期 決算短信（ＲＥＩＴ）") is None
+    assert m.parse_reit_fiscal_year_end("2025年13期 決算短信") is None
+    assert m.parse_reit_fiscal_year_end("投資口の分割および1口当たり予想分配金の修正") is None
+
+
+def test_load_one_interim_tanshin_gets_period_end_six_months_before_fiscal_year_end(tmp_path: Path) -> None:
+    lake, landing = tmp_path / "lake", tmp_path / "landing"
+    for pdf_id, ixbrl_id, title in (
+        ("pa", "xa", "2023年12月期 中間決算短信（ＲＥＩＴ）"),
+        ("pb", "xb", "2023年12月期 決算短信（ＲＥＩＴ）"),
+    ):
+        json_path = make_reit_ixbrl(lake, "2024-02-21", "E14273", pdf_id, ixbrl_id)
+        meta = json.loads(json_path.read_text(encoding="utf-8"))
+        meta["jpx_title"] = title
+        json_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    m.load_one(lake, landing, "2024-02-21")
+    rows = parquet_rows(landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2024-02-21" / "part.parquet")
+    by_doc = {str(r[1]).split("_")[0]: r[4] for r in rows}
+    assert by_doc == {"xa": "2023-06-30", "xb": "2023-12-31"}
+
+
+def test_reextract_finds_only_dates_whose_stored_period_end_differs(tmp_path: Path) -> None:
+    from flows import reextract_ir_disclosure_reit_period_end as r
+
+    lake, landing = tmp_path / "lake", tmp_path / "landing"
+    # 2024-02-21: タイトルが「2025年2期」（旧実装ではNULLになる形）、2024-02-22: 通常のタイトル
+    j = make_reit_ixbrl(lake, "2024-02-21", "E30291", "pa", "xa")
+    meta = json.loads(j.read_text(encoding="utf-8"))
+    meta["jpx_title"] = "2025年2期 決算短信（ＲＥＩＴ）"
+    j.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    make_reit_ixbrl(lake, "2024-02-22", "E24347", "pb", "xb")
+    m.load_one(lake, landing, "2024-02-22")
+    # 2024-02-21は旧実装相当（期末日NULL）で書く
+    m.load_one(lake, landing, "2024-02-21")
+    part = landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2024-02-21" / "part.parquet"
+    con = duckdb.connect()
+    con.execute(f"COPY (SELECT * REPLACE (CAST(NULL AS VARCHAR) AS period_end) FROM read_parquet('{part.as_posix()}', hive_partitioning=false)) TO '{part.as_posix()}.new' (FORMAT PARQUET)")
+    con.close()
+    part.with_name("part.parquet.new").replace(part)
+    assert r.dates_needing_update(lake, landing) == ["2024-02-21"]
+    assert r.summarize(lake, landing, ["2024-02-21"]) == (1, 0, 0)
+    m.load_one(lake, landing, "2024-02-21")
+    assert r.dates_needing_update(lake, landing) == []
+
+
+def test_compute_reit_period_end_corrects_year_typo_in_title() -> None:
+    # スターアジア: 2024-03-15開示の「2023年1月期」は2024-01-31（前年同期と重なる誤記）
+    assert m.compute_reit_period_end("2023年1月期　決算短信（REIT）", "2024-03-15") == "2024-01-31"
+    assert m.compute_reit_period_end("2023年7月期　決算短信（REIT）", "2024-09-13") == "2024-07-31"
+    # マリモ: 2022-02-18開示の「2012年12月期」は2021-12-31
+    assert m.compute_reit_period_end("2012年12月期　決算短信（REIT）", "2022-02-18") == "2021-12-31"
+
+
+def test_compute_reit_period_end_keeps_plausible_title_period() -> None:
+    assert m.compute_reit_period_end("2023年1月期　決算短信（REIT）", "2023-03-16") == "2023-01-31"
+    assert m.compute_reit_period_end("2023年12月期 中間決算短信（ＲＥＩＴ）", "2023-08-24") == "2023-06-30"
+    assert m.compute_reit_period_end("2023年12月期 決算短信（ＲＥＩＴ）", "2024-02-21") == "2023-12-31"
+    assert m.compute_reit_period_end("2023年1月期 決算短信", None) == "2023-01-31"
+    assert m.compute_reit_period_end("投資口の分割について", "2024-03-15") is None
