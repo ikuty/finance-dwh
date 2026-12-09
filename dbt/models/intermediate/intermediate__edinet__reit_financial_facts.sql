@@ -26,6 +26,20 @@
 --   ResultMember'固定（REITの決算短信には四半期相当が無く、タイトルの「期」が
 --   開示対象期間そのものを指すため、半期報告書相当のラベル分岐は不要）。
 
+-- 決算短信だけにある期の行（2026-12-09、#170項目2）: EDINET有報がレイクに無い期
+-- （2021-09-22提出分より前の約510期・56 REIT、最古は2016-07。および有報の提出前の最新期）も
+-- 決算短信iXBRLには存在する。そこで、edinet_code×period_endに対応するEDINET書類が
+-- 無い決算短信の期を、doc_id=決算短信のdocid・doc_type_code=NULLの行として追加する
+-- （絶対額は決算短信のtse-re-t:タグ、百万円単位に丸められている。税引前当期純利益に
+-- 相当するタグは決算短信に無くNULL）。sec_code・disclosed_date(決算短信の開示日)は
+-- この行だけの列で、EDINET由来の行ではNULL。
+--
+-- 決算短信による金額の補完（2026-12-09、#170項目3）: EDINET APIが書類本体を返さない
+-- （全形式404、2026-12-09再確認）書類があり、有報・半期報告書の行があっても財務項目が
+-- 全てNULLになる（19書類）。EDINETの値が無い金額（総資産・純資産・営業利益・経常利益・
+-- 純利益）だけを、同じ期の決算短信の値（百万円単位に丸められる）で埋め、どちらの値かを
+-- amounts_source('edinet'/'tanshin')で示す。EDINETの値がある行は変えない。
+
 {{ config(
     materialized='external',
     location=env_var('INTERMEDIATE_ROOT', '/data/intermediate') ~ '/edinet_reit_financial_facts.parquet',
@@ -81,7 +95,8 @@ edinet_aggregated as (
 ),
 
 reit_ixbrl_relevant_facts as (
-    select edinet_code, period_end, element_id, value_num
+    select docid, sec_code, file_date, edinet_code, period_end, element_id, value_num,
+        context_id like 'Next%' as is_forecast
     from {{ ref('cleansed__ir_disclosure__reit_ixbrl_facts') }}
     where element_id in (
         'tse-re-t:NetIncomePerUnitREIT',
@@ -89,26 +104,65 @@ reit_ixbrl_relevant_facts as (
         'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT',
         'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT',
         'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT',
-        'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT'
+        'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT',
+        'tse-re-t:TotalAssets',
+        'tse-re-t:NetAssets',
+        'tse-re-t:OperatingIncome',
+        'tse-re-t:OrdinaryIncome',
+        'tse-re-t:NetIncome',
+        'tse-re-t:OperatingRevenuesREIT'
     )
     and context_id in (
         'CurrentYearInstant_NonConsolidatedMember_ResultMember',
-        'CurrentYearDuration_NonConsolidatedMember_ResultMember'
+        'CurrentYearDuration_NonConsolidatedMember_ResultMember',
+        -- 中間決算短信（年1回決算+中間のREIT、ジャパン・ホテル・リート等11書類）の当期。
+        -- 期末日は決算期末の6ヶ月前（load_ir_disclosure_reit.compute_reit_period_end）で、
+        -- 通期の期とは別の期になる。この書類のCurrentYear...はForecastMemberのみ。
+        'CurrentAccumulatedQ2Instant_NonConsolidatedMember_ResultMember',
+        'CurrentAccumulatedQ2Duration_NonConsolidatedMember_ResultMember',
+        -- 次期の業績予想（通期型の決算短信のみ。中間決算短信にはNextYear...が無い）
+        'NextYearDuration_NonConsolidatedMember_ForecastMember'
     )
     and edinet_code is not null
     and period_end is not null
 ),
 
+-- 同じ期に決算短信が複数ある場合（訂正・再提出）は、項目ごとに最新の書類の値を採る
+-- （max だと訂正前の大きい値が残る。E31889 の 2023-01 は 2311 と 2240）。
 reit_ixbrl_aggregated as (
     select
         edinet_code,
         period_end,
-        max(case when element_id = 'tse-re-t:NetIncomePerUnitREIT' then value_num end) as net_income_per_unit,
-        max(case when element_id = 'tse-re-t:NetAssetsPerUnitREIT' then value_num end) as net_assets_per_unit,
-        max(case when element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' then value_num end) as distribution_per_unit,
-        max(case when element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' then value_num end) as distribution_in_excess_of_profit_per_unit,
-        max(case when element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' then value_num end) as investment_units_outstanding,
-        max(case when element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' then value_num end) as treasury_investment_units
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetIncomePerUnitREIT' and value_num is not null) as net_income_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetAssetsPerUnitREIT' and value_num is not null) as net_assets_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as distribution_per_unit,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null),
+            case when bool_or(not is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT') then 0.0 end
+        ) as distribution_in_excess_of_profit_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as investment_units_outstanding,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null),
+            case when bool_or(not is_forecast and element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT') then 0.0 end
+        ) as treasury_investment_units,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:TotalAssets' and value_num is not null) as total_assets,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetAssets' and value_num is not null) as net_assets,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as operating_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as ordinary_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:NetIncome' and value_num is not null) as net_income,
+        arg_max(value_num, (file_date, docid)) filter (where not is_forecast and element_id = 'tse-re-t:OperatingRevenuesREIT' and value_num is not null) as operating_revenue,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OperatingRevenuesREIT' and value_num is not null) as forecast_operating_revenue,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as forecast_operating_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as forecast_ordinary_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:NetIncome' and value_num is not null) as forecast_net_income,
+        arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as forecast_distribution_per_unit,
+        coalesce(
+            arg_max(value_num, (file_date, docid)) filter (where is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null),
+            case when bool_or(is_forecast and element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT') then 0.0 end
+        ) as forecast_distribution_in_excess_of_profit_per_unit,
+        arg_max(docid, file_date) as tanshin_docid,
+        max(sec_code) as sec_code,
+        min(file_date) as disclosed_date
     from reit_ixbrl_relevant_facts
     group by edinet_code, period_end
 )
@@ -118,19 +172,67 @@ select
     td.edinet_code,
     td.doc_type_code,
     td.period_end,
-    ea.total_assets,
-    ea.net_assets,
-    ea.operating_income,
-    ea.ordinary_income,
+    coalesce(ea.total_assets, ria.total_assets) as total_assets,
+    coalesce(ea.net_assets, ria.net_assets) as net_assets,
+    coalesce(ea.operating_income, ria.operating_income) as operating_income,
+    coalesce(ea.ordinary_income, ria.ordinary_income) as ordinary_income,
     ea.income_before_tax,
-    ea.net_income,
+    coalesce(ea.net_income, ria.net_income) as net_income,
+    case
+        when ea.total_assets is not null then 'edinet'
+        when ria.total_assets is not null then 'tanshin'
+    end as amounts_source,
     ria.net_income_per_unit,
     ria.net_assets_per_unit,
     ria.distribution_per_unit,
     ria.distribution_in_excess_of_profit_per_unit,
     ria.investment_units_outstanding,
-    ria.treasury_investment_units
+    ria.treasury_investment_units,
+    ria.operating_revenue,
+    ria.forecast_operating_revenue,
+    ria.forecast_operating_income,
+    ria.forecast_ordinary_income,
+    ria.forecast_net_income,
+    ria.forecast_distribution_per_unit,
+    ria.forecast_distribution_in_excess_of_profit_per_unit,
+    cast(null as varchar) as sec_code,
+    cast(null as date) as disclosed_date
 from target_docs td
 left join edinet_aggregated ea on ea.doc_id = td.doc_id
 left join reit_ixbrl_aggregated ria
     on ria.edinet_code = td.edinet_code and ria.period_end = td.period_end
+
+union all by name
+
+select
+    ria.tanshin_docid as doc_id,
+    ria.edinet_code,
+    cast(null as varchar) as doc_type_code,
+    ria.period_end,
+    ria.total_assets,
+    ria.net_assets,
+    ria.operating_income,
+    ria.ordinary_income,
+    cast(null as double) as income_before_tax,
+    ria.net_income,
+    'tanshin' as amounts_source,
+    ria.net_income_per_unit,
+    ria.net_assets_per_unit,
+    ria.distribution_per_unit,
+    ria.distribution_in_excess_of_profit_per_unit,
+    ria.investment_units_outstanding,
+    ria.treasury_investment_units,
+    ria.operating_revenue,
+    ria.forecast_operating_revenue,
+    ria.forecast_operating_income,
+    ria.forecast_ordinary_income,
+    ria.forecast_net_income,
+    ria.forecast_distribution_per_unit,
+    ria.forecast_distribution_in_excess_of_profit_per_unit,
+    ria.sec_code,
+    ria.disclosed_date
+from reit_ixbrl_aggregated ria
+where not exists (
+    select 1 from target_docs td
+    where td.edinet_code = ria.edinet_code and td.period_end = ria.period_end
+)

@@ -36,6 +36,15 @@ _NONFRACTION_RE = re.compile(
 _ATTR_RE = re.compile(r'([\w:]+)="([^"]*)"')
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 
+# 当期の期間末日（#170項目4）: iXBRL内のcontext定義に、当期（通期はCurrentYear…、中間決算
+# 短信はCurrentAccumulatedQ2…）の期間の開始・終了日が入っている。タイトルから求める期末日
+# （年の誤記・初回が10ヶ月の変則期で外れる）より確かな根拠。
+_CONTEXT_RE = re.compile(r"<(?:\w+:)?context\b[^>]*\bid=\"(?P<id>[^\"]+)\"[^>]*>(?P<body>.*?)</(?:\w+:)?context>", re.S)
+_CURRENT_RESULT_CONTEXT_RE = re.compile(
+    r"^Current(?:Year|AccumulatedQ2)(?:Duration|Instant)_NonConsolidatedMember_ResultMember$"
+)
+_END_DATE_RE = re.compile(r"<(?:\w+:)?(?:endDate|instant)>\s*(\d{4}-\d{2}-\d{2})\s*</")
+
 
 @dataclass(frozen=True)
 class ReitIxbrlFact:
@@ -84,3 +93,16 @@ def parse_facts(html: str) -> list[ReitIxbrlFact]:
             )
         )
     return facts
+
+
+def parse_current_period_end(html: str) -> str | None:
+    """iXBRLの当期（Current…ResultMember）contextの終了日/時点日(YYYY-MM-DD)を返す。
+    複数あれば最も遅い日。見つからなければNone。"""
+    ends: list[str] = []
+    for m in _CONTEXT_RE.finditer(html):
+        if not _CURRENT_RESULT_CONTEXT_RE.match(m.group("id")):
+            continue
+        d = _END_DATE_RE.search(m.group("body"))
+        if d:
+            ends.append(d.group(1))
+    return max(ends) if ends else None

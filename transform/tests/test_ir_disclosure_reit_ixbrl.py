@@ -81,3 +81,40 @@ def test_parse_facts_returns_multiple_contexts_for_same_element() -> None:
         "CurrentYearInstant_NonConsolidatedMember_ResultMember",
         "PriorYearInstant_NonConsolidatedMember_ResultMember",
     }
+
+
+# --- parse_current_period_end (#170項目4: 期末日はiXBRLの当期contextから取る) --------------
+
+
+def _ctx(cid: str, *, start: str | None = None, end: str | None = None, instant: str | None = None) -> str:
+    period = f"<xbrli:instant>{instant}</xbrli:instant>" if instant else (
+        f"<xbrli:startDate>{start}</xbrli:startDate><xbrli:endDate>{end}</xbrli:endDate>"
+    )
+    return (
+        f'<xbrli:context id="{cid}"><xbrli:entity><xbrli:identifier scheme="x">1</xbrli:identifier>'
+        f"</xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>"
+    )
+
+
+def test_parse_current_period_end_reads_annual_current_context() -> None:
+    html = (
+        _ctx("PriorYearDuration_NonConsolidatedMember_ResultMember", start="2024-08-01", end="2025-07-31")
+        + _ctx("CurrentYearDuration_NonConsolidatedMember_ResultMember", start="2025-08-01", end="2026-07-31")
+        + _ctx("CurrentYearInstant_NonConsolidatedMember_ResultMember", instant="2026-07-31")
+        + _ctx("CurrentYearDuration_NonConsolidatedMember_ForecastMember", start="2026-08-01", end="2027-07-31")
+    )
+    assert m.parse_current_period_end(html) == "2026-07-31"
+
+
+def test_parse_current_period_end_reads_interim_context_of_irregular_first_period() -> None:
+    # 霞ヶ関ホテルリート: 初回が10ヶ月（2025-04-01〜2026-01-31）の中間は2025-09-30
+    html = _ctx(
+        "CurrentAccumulatedQ2Duration_NonConsolidatedMember_ResultMember", start="2025-04-01", end="2025-09-30"
+    ) + _ctx("CurrentAccumulatedQ2Instant_NonConsolidatedMember_ResultMember", instant="2025-09-30")
+    assert m.parse_current_period_end(html) == "2025-09-30"
+
+
+def test_parse_current_period_end_none_without_current_result_context() -> None:
+    html = _ctx("PriorYearInstant_NonConsolidatedMember_ResultMember", instant="2025-03-31")
+    assert m.parse_current_period_end(html) is None
+    assert m.parse_current_period_end("<html/>") is None
