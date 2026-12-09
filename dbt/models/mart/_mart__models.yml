@@ -150,6 +150,22 @@ models:
         description: "発行済投資口総数、自己投資口を含む(tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。"
       - name: treasury_investment_units
         description: "自己投資口数(tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。"
+      - name: split_factor_period_end
+        description: "期末日より後に効力が出た投資口分割・併合の調整係数の積（分割なしは1.0）。分配金・口数の調整に使う。"
+      - name: split_factor_disclosed
+        description: "元の書類の提出日より後に効力が出た分割・併合の調整係数の積。1口当たり利益・純資産の調整に使う（訂正有報の提出日は使わない）。"
+      - name: net_income_per_unit_adjusted
+        description: "現在の口数基準にそろえた1口当たり利益(net_income_per_unit × split_factor_disclosed)。"
+      - name: net_assets_per_unit_adjusted
+        description: "現在の口数基準にそろえた1口当たり純資産(net_assets_per_unit × split_factor_disclosed)。"
+      - name: distribution_per_unit_adjusted
+        description: "現在の口数基準にそろえた1口当たり分配金(distribution_per_unit × split_factor_period_end)。"
+      - name: distribution_in_excess_of_profit_per_unit_adjusted
+        description: "現在の口数基準にそろえた1口当たり利益超過分配金。"
+      - name: investment_units_outstanding_adjusted
+        description: "現在の口数基準にそろえた発行済投資口総数(investment_units_outstanding ÷ split_factor_period_end)。"
+      - name: treasury_investment_units_adjusted
+        description: "現在の口数基準にそろえた自己投資口数。"
 
   - name: mart__edinet__etf_financial_indicators
     description: >
