@@ -122,7 +122,9 @@ models:
       - name: period_start
         description: "対象期間の開始日。"
       - name: submit_date_time
-        description: "書類の提出日時（開示日）。"
+        description: "代表書類（その期で最も新しい書類）の提出日時。訂正有報が最新なら訂正の提出日になる。開示時点の分析には first_submit_date_time を使う。"
+      - name: first_submit_date_time
+        description: "その期で最も古い書類（元の有報・半期報告書、決算短信だけの期は決算短信）の提出日時（元の開示日）。訂正有報があっても変わらない。"
       - name: total_assets
         description: "資産(jppfs_cor:Assets)。EDINETの生タグから取得（経営指標等に相当する構造化集計タグが無いため）。"
       - name: net_assets
