@@ -123,21 +123,23 @@ reit_ixbrl_relevant_facts as (
     and period_end is not null
 ),
 
+-- 同じ期に決算短信が複数ある場合（訂正・再提出）は、項目ごとに最新の書類の値を採る
+-- （max だと訂正前の大きい値が残る。E31889 の 2023-01 は 2311 と 2240）。
 reit_ixbrl_aggregated as (
     select
         edinet_code,
         period_end,
-        max(case when element_id = 'tse-re-t:NetIncomePerUnitREIT' then value_num end) as net_income_per_unit,
-        max(case when element_id = 'tse-re-t:NetAssetsPerUnitREIT' then value_num end) as net_assets_per_unit,
-        max(case when element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' then value_num end) as distribution_per_unit,
-        max(case when element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' then value_num end) as distribution_in_excess_of_profit_per_unit,
-        max(case when element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' then value_num end) as investment_units_outstanding,
-        max(case when element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' then value_num end) as treasury_investment_units,
-        max(case when element_id = 'tse-re-t:TotalAssets' then value_num end) as total_assets,
-        max(case when element_id = 'tse-re-t:NetAssets' then value_num end) as net_assets,
-        max(case when element_id = 'tse-re-t:OperatingIncome' then value_num end) as operating_income,
-        max(case when element_id = 'tse-re-t:OrdinaryIncome' then value_num end) as ordinary_income,
-        max(case when element_id = 'tse-re-t:NetIncome' then value_num end) as net_income,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetIncomePerUnitREIT' and value_num is not null) as net_income_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetAssetsPerUnitREIT' and value_num is not null) as net_assets_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:DistributionsPerUnitExcludingDistributionsInExcessOfProfitREIT' and value_num is not null) as distribution_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:DistributionsInExcessOfProfitPerUnitREIT' and value_num is not null) as distribution_in_excess_of_profit_per_unit,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NumberOfInvestmentUnitsIncludingTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as investment_units_outstanding,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT' and value_num is not null) as treasury_investment_units,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:TotalAssets' and value_num is not null) as total_assets,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetAssets' and value_num is not null) as net_assets,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:OperatingIncome' and value_num is not null) as operating_income,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:OrdinaryIncome' and value_num is not null) as ordinary_income,
+        arg_max(value_num, (file_date, docid)) filter (where element_id = 'tse-re-t:NetIncome' and value_num is not null) as net_income,
         arg_max(docid, file_date) as tanshin_docid,
         max(sec_code) as sec_code,
         min(file_date) as disclosed_date
