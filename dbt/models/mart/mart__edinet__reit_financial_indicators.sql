@@ -18,6 +18,22 @@
 -- 四半期の概念が無く、period_end自体が一意な「期」を表すため、period_typeを
 -- grainに含める必要はない）。
 --
+-- 投資口分割の調整(2026-12-09、#170): 1口当たり値・口数は決算短信の開示時点の
+-- 口数基準のため、分割をまたぐと時系列が連続しない（3269の2分割: 1口当たり純資産
+-- 約15万円→約7.5万円）。生の列は残し、現在の口数基準にそろえた`*_adjusted`列と
+-- 係数を追加する（係数は分割・併合の調整係数adj_factorの積、
+-- intermediate__mufg__corporate_actionsの効力発生日(effective_date)基準）。
+--   - 1口当たり利益・純資産: 会社が期末後の分割を遡及適用するため、開示時点の基準
+--     とみなし、元の書類(訂正前)の提出日より後に効力が出た分割で調整する
+--     (split_factor_disclosed)。訂正有報の提出日では、訂正前の値が誤って調整される
+--     ため、期ごとの最初の提出日を使う。
+--   - 1口当たり分配金・口数: 期末時点の実績値のため、期末日より後に効力が出た
+--     分割で調整する(split_factor_period_end)。
+--   実データ(627行)で、1口当たり純資産の隣接期の30%超の変動が21件→訂正有報起因の
+--   4件(元の提出日の採用で解消)になることを確認済み。sec_codeがNULLの行・分割の
+--   無い銘柄は係数1.0。ETFと異なりREITの分割一覧(mufg_stock_splits)は株式と同じ
+--   データソースのため、網羅性の制約も同じ（kabu.com由来、検証手段なし）。
+--
 -- sec_code(2026-10-13修正): REITは書類一覧APIのsecCodeが常にnullのため、
 -- cleansed__edinet__report_periods経由のsec_code（periods.sec_code）が全件NULLに
 -- なっていた不具合を修正（事業会社のsec_codeはこの経路で問題なく取得できている
@@ -70,11 +86,13 @@ per_doc as (
     from periods p
     left join dei d on d.doc_id = p.doc_id
     left join {{ ref('intermediate__edinet__reit_financial_facts') }} rf on rf.doc_id = p.doc_id
-)
+),
 
+agg as (
 select
     edinet_code,
     period_end,
+    min(submit_date_time) as first_submit_date_time,
     (list(doc_id order by submit_date_time desc))[1] as doc_id,
     (list(sec_code order by submit_date_time desc) filter (where sec_code is not null))[1] as sec_code,
     (list(filer_name order by submit_date_time desc) filter (where filer_name is not null))[1] as filer_name,
@@ -95,3 +113,43 @@ select
     (list(treasury_investment_units order by submit_date_time desc) filter (where treasury_investment_units is not null))[1] as treasury_investment_units
 from per_doc
 group by edinet_code, period_end
+),
+
+splits as (
+    select code, effective_date, adj_factor
+    from {{ ref('intermediate__mufg__corporate_actions') }}
+    where effective_date is not null
+),
+
+factors as (
+    select
+        a.edinet_code,
+        a.period_end,
+        coalesce(exp(sum(ln(s.adj_factor)) filter (where s.effective_date > a.period_end)), 1.0)
+            as split_factor_period_end,
+        coalesce(exp(sum(ln(s.adj_factor)) filter (where s.effective_date > cast(a.first_submit_date_time as date))), 1.0)
+            as split_factor_disclosed
+    from (
+        -- 初期(2021-06〜08提出)の書類はDEIにsec_codeが無くNULLのため、同一
+        -- edinet_codeの他の期のsec_codeで補って分割を引く（補わないと最初の期だけ
+        -- 分割前の基準のままになる）。
+        select *, coalesce(sec_code, max(sec_code) over (partition by edinet_code)) as split_sec_code
+        from agg
+    ) a
+    left join splits s on s.code = left(a.split_sec_code, 4)
+    group by a.edinet_code, a.period_end
+)
+
+select
+    a.* exclude (first_submit_date_time),
+    f.split_factor_period_end,
+    f.split_factor_disclosed,
+    a.net_income_per_unit * f.split_factor_disclosed as net_income_per_unit_adjusted,
+    a.net_assets_per_unit * f.split_factor_disclosed as net_assets_per_unit_adjusted,
+    a.distribution_per_unit * f.split_factor_period_end as distribution_per_unit_adjusted,
+    a.distribution_in_excess_of_profit_per_unit * f.split_factor_period_end
+        as distribution_in_excess_of_profit_per_unit_adjusted,
+    a.investment_units_outstanding / f.split_factor_period_end as investment_units_outstanding_adjusted,
+    a.treasury_investment_units / f.split_factor_period_end as treasury_investment_units_adjusted
+from agg a
+join factors f using (edinet_code, period_end)
