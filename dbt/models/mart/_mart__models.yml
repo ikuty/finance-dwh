@@ -152,6 +152,8 @@ models:
         description: "自己投資口数(tse-re-t:NumberOfTreasuryInvestmentUnitsIssuedAtEndOfPeriodREIT)。"
       - name: source
         description: "行の出所。'edinet'=EDINET有報・半期報告書あり（決算短信の値を併用）、'tanshin'=EDINET書類が無く決算短信iXBRLのみ（2021-09-22提出分より前の期、および有報の提出前の最新期）。tanshinの行は金額が百万円単位に丸められ、income_before_tax・period_type・period_startはNULL、doc_idは決算短信のdocid、submit_date_timeは決算短信の開示日。"
+      - name: amounts_source
+        description: "総資産の出所。'edinet'=EDINETの有報・半期報告書のXBRL、'tanshin'=決算短信iXBRL（EDINET APIが書類本体を返さない書類で、EDINETの値が無い金額を決算短信の値で補った行、およびsource='tanshin'の行。百万円単位に丸められる）。総資産がNULLの行はNULL。"
       - name: split_factor_period_end
         description: "期末日より後に効力が出た投資口分割・併合の調整係数の積（分割なしは1.0）。分配金・口数の調整に使う。"
       - name: split_factor_disclosed

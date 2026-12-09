@@ -33,6 +33,12 @@
 -- （絶対額は決算短信のtse-re-t:タグ、百万円単位に丸められている。税引前当期純利益に
 -- 相当するタグは決算短信に無くNULL）。sec_code・disclosed_date(決算短信の開示日)は
 -- この行だけの列で、EDINET由来の行ではNULL。
+--
+-- 決算短信による金額の補完（2026-12-09、#170項目3）: EDINET APIが書類本体を返さない
+-- （全形式404、2026-12-09再確認）書類があり、有報・半期報告書の行があっても財務項目が
+-- 全てNULLになる（19書類）。EDINETの値が無い金額（総資産・純資産・営業利益・経常利益・
+-- 純利益）だけを、同じ期の決算短信の値（百万円単位に丸められる）で埋め、どちらの値かを
+-- amounts_source('edinet'/'tanshin')で示す。EDINETの値がある行は変えない。
 
 {{ config(
     materialized='external',
@@ -139,12 +145,16 @@ select
     td.edinet_code,
     td.doc_type_code,
     td.period_end,
-    ea.total_assets,
-    ea.net_assets,
-    ea.operating_income,
-    ea.ordinary_income,
+    coalesce(ea.total_assets, ria.total_assets) as total_assets,
+    coalesce(ea.net_assets, ria.net_assets) as net_assets,
+    coalesce(ea.operating_income, ria.operating_income) as operating_income,
+    coalesce(ea.ordinary_income, ria.ordinary_income) as ordinary_income,
     ea.income_before_tax,
-    ea.net_income,
+    coalesce(ea.net_income, ria.net_income) as net_income,
+    case
+        when ea.total_assets is not null then 'edinet'
+        when ria.total_assets is not null then 'tanshin'
+    end as amounts_source,
     ria.net_income_per_unit,
     ria.net_assets_per_unit,
     ria.distribution_per_unit,
@@ -171,6 +181,7 @@ select
     ria.ordinary_income,
     cast(null as double) as income_before_tax,
     ria.net_income,
+    'tanshin' as amounts_source,
     ria.net_income_per_unit,
     ria.net_assets_per_unit,
     ria.distribution_per_unit,
