@@ -213,6 +213,7 @@ factors as (
 
 select
     a.* exclude (first_submit_date_time),
+    a.first_submit_date_time,
     f.split_factor_period_end,
     f.split_factor_disclosed,
     a.net_income_per_unit * f.split_factor_disclosed as net_income_per_unit_adjusted,
