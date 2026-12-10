@@ -159,7 +159,7 @@ def parse_accounting_standard(title: str) -> str | None:
 
 # 「－」(無配・未開示)のダッシュ。全角ハイフン・ダッシュ・長音に加え、罫線文字の「─」(U+2500)・
 # emダッシュ「—」を使う会社がある(実機確認、2026-11-15、配当表で約48文書)。
-_DASH_RE = re.compile(r"^[－―ー─—\-]{1,3}$")
+_DASH_RE = re.compile(r"^[－―ー─—\-‐‑‒–]{1,3}$")
 _NUMERIC_CORE_RE = re.compile(r"^\d{1,3}(?:,\d{3})*(?:\.\d+)?$|^\d+(?:\.\d+)?$")
 
 
@@ -193,8 +193,8 @@ def _normalize_number(token: str) -> str | None:
 #     (「2026年３月期 ※ - 12.50 …」「2025年３月期 ※1 - 50.00 …」、ソニーの通期・第1四半期)。
 #   - 罫線文字のダッシュ「─」: 上の_DASH_REと同じ(約48文書)。
 _PERIOD_ROW_RE = re.compile(
-    r"^(?P<label>(?:令和)?\d{1,4}年\S*?[期度](?:\s*[※＊*]\d*)?(?:\s*[（(]予想[）)])?)\s+"
-    r"(?P<rest>[△▲▼0-9,.\s％\-－―ー─—]+)$"
+    r"^(?P<label>(?:令和)?\d{1,4}年\S*?[期度](?:\s*[※＊*]\d*)?(?:\s*[（(](?:予想|予定)[）)])?)\s+"
+    r"(?P<rest>[△▲▼0-9,.\s％\-－―ー─—‐‑‒–]+)$"
 )
 
 # 業績予想セクションの「通期 27,500 11.7 ...」行。「通 期」のように字間が空く
@@ -324,7 +324,12 @@ def _find_section_bounds(lines: list[str]) -> dict[str, int]:
 # 挟まる会社の「３．配当の状況」「４．配当の状況」がある(実機確認、2026-11-12、
 # 取りこぼし26件)。節番号に依存せず、短い節見出し行の「配当(の状況)」で探す。
 # 目次の行(「……… 3」)や本文(「配当金の支払額…」)は長さと「…」で除く。
-_DIVIDEND_HEADING_RE = re.compile(r"^[0-9０-９]{1,2}[．.\s]\s*配当(?:の状況)?$")
+# 「２．配当の状況及び予想」、PDFの文字が重複して抽出される「２．配当の状配当の状配当の状況」もある(#165)。
+_DIVIDEND_HEADING_RE = re.compile(r"^[0-9０-９]{1,2}[．.\s]\s*(?:配当の状)*配当(?:の状況)?(?:及び予想)?$")
+# 行の途中で数値の直前に入る注記番号「－ (注)52.00」「－ (注1) 27.00」は、数値の列を分けるので除く。
+# 行頭の「(注) 直近に公表…」(表の終わりの判定に使う)や、直後が「－」の「(注2) －」(未定の意味で、
+# 無配の0にしてはいけない)は残す。予想の行の注記も残す(分割の考慮で合計が書かれない行がある)。
+_NOTE_MARK_RE = re.compile(r"(?<=\S)\s+[（(]注\s*\d*[）)]\s*(?=[0-9△▲▼])")
 _NEXT_SECTION_RE = re.compile(r"^[0-9０-９]{1,2}[．.\s]")
 _DIVIDEND_SLOTS = ("q1", "q2", "q3", "q4", "total")
 # 決算短信の種類ごとに、当期実績の表に現れる経過済みスロット数。
@@ -351,7 +356,7 @@ def _tokenize_dividend(rest: str) -> list[str | None]:
 #   - 期ラベルと数値、「（予想）」が別の行に分かれる。
 #   - 期ラベルの年の数字が「2 0 2 3年」のように空白で区切られる。
 _LABEL_ONLY_RE = re.compile(r"^(?:令和)?\d{1,4}年\d{1,2}月期(?:\s*[（(]予想[）)])?$")
-_NUMBERS_ONLY_RE = re.compile(r"^[△▲▼0-9,.\s％\-－―ー─—]+$")
+_NUMBERS_ONLY_RE = re.compile(r"^[△▲▼0-9,.\s％\-－―ー─—‐‑‒–]+$")
 _FORECAST_MARK_RE = re.compile(r"^[（(]\s*予\s*想\s*[）)]$")
 _SPACED_YEAR_RE = re.compile(r"^(\d) (\d) (\d) (\d)年")
 # 外貨建て(円換算を括弧書き)や分割前後の換算を併記する表は、行の対応が取れないので解釈しない。
@@ -468,6 +473,8 @@ def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str,
     out: dict[str, str | None] = {}
     # 年の数字が空白区切りの行は、次の節の見出し(「2 …」)と誤認されるので、先に詰める。
     lines = [_SPACED_YEAR_RE.sub(r"\1\2\3\4年", line.strip()) for line in lines]
+    # 予想の行の注記(分割の考慮、未定)は、数値と「－」の対応が分からないので残す(行を解釈しない)。
+    lines = [line if "予想" in line else _NOTE_MARK_RE.sub(" ", line) for line in lines]
     segments = [
         lines[start + 1:next(
             (i for i in range(start + 1, min(len(lines), start + 40))

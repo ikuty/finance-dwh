@@ -1037,3 +1037,90 @@ def test_parse_dividend_table_split_rows_rejects_yen_sen_columns() -> None:
         "annual",
     )
     assert out == {}
+
+
+# --- 配当表の見出し・表記の変種(#165、F・Bの一部) ----------------------------------
+
+
+def test_parse_dividend_table_heading_with_forecast_suffix() -> None:
+    out = _div(
+        """２．配当の状況及び予想
+年間配当金
+第1四半期末 第2四半期末 第3四半期末 期末 合計
+円銭 円銭 円銭 円銭 円銭
+2024年3月期 － 11.50 － 11.50 23.00
+2025年3月期 － 12.00 －
+2025年3月期(予想) 12.00 24.00
+３．2025年3月期の連結業績予想""",
+        "q3",
+    )
+    assert out["dividend_prior_total"] == "23.00"
+    assert out["dividend_cur_q2"] == "12.00"
+    assert out["dividend_fcst_total"] == "24.00"
+
+
+def test_parse_dividend_table_heading_with_duplicated_characters() -> None:
+    out = _div(
+        """２．配当の状配当の状配当の状配当の状況
+年 間 配 当 金
+第１四半期末第２四半期末第３四半期末 期末 合計
+円 銭 円 銭 円 銭 円 銭 円 銭
+2024年３月期 － 80.00 － 84.00 164.00
+2025年３月期 － 88.00
+2025年３月期(予想) － 89.00 177.00
+３．2025年３月期の連結業績予想""",
+        "q2_half",
+    )
+    assert out["dividend_prior_total"] == "164.00"
+    assert out["dividend_cur_q2"] == "88.00"
+    assert out["dividend_fcst_total"] == "177.00"
+
+
+def test_parse_dividend_table_planned_label_is_current_year_actual() -> None:
+    out = _div(
+        """２．配当の状況
+年間配当金
+第１四半期末第２四半期末第３四半期末 期末 合計
+円銭 円銭 円銭 円銭 円銭
+2023年３月期 － 20.00 － 25.00 45.00
+2024年３月期(予定) － 25.00 － 25.00 50.00
+2025年３月期(予想) － 40.00 － 40.00 80.00
+（注）2024年３月期の期末配当は予定であり、確定後お知らせいたします。""",
+        "annual",
+    )
+    assert out["dividend_cur_total"] == "50.00"
+    assert out["dividend_fcst_total"] == "80.00"
+
+
+def test_parse_dividend_table_note_mark_before_number_is_removed_only_in_actual_rows() -> None:
+    out = _div(
+        """２．配当の状況
+年間配当金
+第1四半期末 第2四半期末 第3四半期末 期末 合計
+円 円 円 円 円
+2025年3月期 － 21.00 － 22.00 43.00
+2026年3月期 － 23.00 － (注1) 27.00 50.00
+2027年3月期(予想) － 28.00 － (注2) － －
+(注1) 期末配当は取締役会において確定します。""",
+        "annual",
+    )
+    assert out["dividend_cur_q4"] == "27.00"
+    assert out["dividend_cur_total"] == "50.00"
+    # 予想の行の「(注2) －」は未定の意味で、無配の0にしない(行を解釈しない)
+    assert not any(k.startswith("dividend_fcst") for k in out)
+
+
+def test_parse_dividend_table_unicode_hyphen_is_zero() -> None:
+    out = _div(
+        """２．配当の状況
+年間配当金
+第1四半期末 第2四半期末 第3四半期末 期末 合計
+円 銭 円 銭 円 銭 円 銭 円 銭
+2023年12月期 ‐ 0.00 ‐ 0.00 0.00
+2024年12月期 ‐ 0.00
+2024年12月期(予想) ‐ 0.00 0.00""",
+        "q2_half",
+    )
+    assert out["dividend_prior_q1"] == "0"
+    assert out["dividend_cur_q2"] == "0.00"
+    assert out["dividend_fcst_total"] == "0.00"
