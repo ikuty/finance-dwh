@@ -372,10 +372,10 @@ models:
           （EDINETの通期等 > 決算短信、出所はdividend_basis）を使う。半期開示が最新でも、
           決算短信があれば値が入る。最新の期末の配当が取れない場合は古い配当を繰り越さずNULL。
       - name: dividend_basis
-        description: "dividend_yieldの配当の出所。edinet（EDINET開示のTTM配当） / tanshin（決算短信の配当表から算出した直近12か月配当）。dividend_yieldがNULLの行はNULL。"
+        description: "dividend_yieldの配当の出所。edinet（EDINET開示のTTM配当） / tanshin（決算短信の配当表から算出した直近12か月配当） / out_of_range（実績の直近12か月配当÷終値が100%を超えるため配当の列を出していない行。分割前の実額・種類株の配当・上場前の配当等で配当の基準が株価とずれている。#166）。dividend_yieldがNULLの行（out_of_rangeを除く）はNULL。"
         data_tests:
           - accepted_values:
-              values: ['edinet', 'tanshin']
+              values: ['edinet', 'tanshin', 'out_of_range']
       - name: dividend_ttm_period_end
         description: "dividend_yieldの直近12か月配当の期末日（決算期末または決算短信の期末）。dividend_yieldがNULLの行はNULL。"
       - name: forecast_dividend_per_share_adjusted

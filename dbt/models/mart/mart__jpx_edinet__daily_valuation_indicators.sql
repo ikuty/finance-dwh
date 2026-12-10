@@ -314,6 +314,18 @@ daily as (
         and dt.visible_from <= p.file_date
 )
 
+-- 配当利回りの外れ値の除外（#166）: 実績の直近12か月配当÷終値が100%を超える行は、配当の基準が
+-- 株価とずれている（分割前の実額、種類株の配当、上場前の配当）ため、配当の列を出さない。
+-- dividend_basis に 'out_of_range' を残して可視化する（警告テストが銘柄を一覧する）。
+daily_y as (
+    select
+        *,
+        case when div_timeline_ttm is not null and close is not null and close != 0
+                  and div_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
+            then (div_timeline_ttm * div_timeline_cum_adj / file_date_cum_adj) / close end as div_yield_raw
+    from daily
+)
+
 select
     jpx_code,
     file_date,
@@ -334,10 +346,12 @@ select
     case when eps_ttm is not null and period_end_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then eps_ttm * period_end_cum_adj / file_date_cum_adj end as eps_ttm_adjusted,
     case when div_timeline_ttm is not null and div_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
+        and not coalesce(div_yield_raw > 1, false)
         then div_timeline_ttm * div_timeline_cum_adj / file_date_cum_adj end as dividend_per_share_ttm_adjusted,
     case when div_timeline_ttm is not null and div_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
-        then div_timeline_basis end as dividend_basis,
+        then case when coalesce(div_yield_raw > 1, false) then 'out_of_range' else div_timeline_basis end end as dividend_basis,
     case when div_timeline_ttm is not null and div_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
+        and not coalesce(div_yield_raw > 1, false)
         then div_timeline_period_end end as dividend_ttm_period_end,
     case when fc_value is not null and fc_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then fc_value * fc_cum_adj / file_date_cum_adj end as forecast_dividend_per_share_adjusted,
@@ -358,6 +372,7 @@ select
     case when eps_ttm is not null and close is not null and close != 0 and period_end_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then (eps_ttm * period_end_cum_adj / file_date_cum_adj) / close end as earnings_yield,
     case when div_timeline_ttm is not null and close is not null and close != 0 and div_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
+        and not coalesce(div_yield_raw > 1, false)
         then (div_timeline_ttm * div_timeline_cum_adj / file_date_cum_adj) / close end as dividend_yield,
     case when fc_value is not null and close is not null and close != 0 and fc_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then (fc_value * fc_cum_adj / file_date_cum_adj) / close end as forecast_dividend_yield,
@@ -368,4 +383,4 @@ select
     disc_period_end is not null
         and disc_period_end is distinct from lag(disc_period_end) over (partition by jpx_code order by file_date)
         as is_first_day_after_disclosure
-from daily
+from daily_y
