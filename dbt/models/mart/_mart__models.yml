@@ -483,3 +483,60 @@ models:
           転記は行わない（先読みバイアス回避、モデルSQL冒頭コメント参照）。
       - name: forecast_period_end
         description: "forecast_epsが対象とする期間の期末日（この行自身のperiod_endとは異なる、cleansed__ir_disclosure__kessan_tanshin.forecast_period_end参照）。"
+
+  - name: mart__jpx_edinet__reit_daily_valuation_indicators
+    description: >
+      REIT（投資法人）の銘柄(jpx_code)×取引日(file_date)ごとの日次バリュエーション指標
+      （毎回フル rebuild、Parquet。2026-12-13新設、#107）。mart__edinet__reit_financial_indicators
+      （決算期ごとの指標）とintermediate__jpx__daily_prices_adjusted（株価）を結ぶ。
+      各取引日で「開示済み（最初の提出日の翌日以降）の決算期のうち期末が最も新しい期」を使い、
+      最新の期に値が無ければ古い期の値は持ち越さずNULL。1口当たりの値・口数は現在の口数基準の
+      `*_adjusted`、株価は取引日の累積調整係数で現在の基準にそろえるため、分割をまたいでも連続する。
+      株の日次マートとは別モデル（REITは決算短信・有報の項目、期の長さ、利益超過分配が異なる）。
+    columns:
+      - name: jpx_code
+        description: "銘柄コード（JPX、4桁）。"
+        data_tests: [not_null]
+      - name: edinet_code
+        description: "投資法人のedinet_code（開示済みの決算期が無い日はNULL）。"
+      - name: file_date
+        data_tests: [not_null]
+      - name: close
+        description: "当日の終値（raw、無調整）。"
+      - name: pbr
+        description: >
+          終値 ÷ 1口当たり純資産(調整後)。J-REITで一般にいうNAV倍率（鑑定評価額ベースの純資産で
+          割る）ではなく、決算書・決算短信の簿価の純資産で割った値。
+      - name: distribution_yield_ttm
+        description: >
+          直近12か月の1口当たり分配金（利益超過分配を含む） ÷ 終値。直近12か月は、最新の期末の
+          12か月前より後の期を足し、期の月数（前の期の期末からの月数）の合計が12か月ちょうど・
+          全ての期に分配金があるときだけ出す。利益超過分配が分配金の10倍を超える期（発行体の
+          タグの誤りと見られる、3296の2021-12期）を含むときはNULL（excl_excessは出る）。
+      - name: distribution_yield_ttm_excl_excess
+        description: "直近12か月の1口当たり分配金（利益超過分配を除く） ÷ 終値。"
+      - name: forecast_distribution_yield
+        description: >
+          最新の期の決算短信・有報にある次期の予想分配金（利益超過分配を含む）を、最新の期の
+          月数（6か月か12か月のときだけ）で12か月に直した値 ÷ 終値。
+      - name: earnings_yield_ttm
+        description: "直近12か月の1口当たり利益（売却益を含む） ÷ 終値。"
+      - name: market_cap
+        description: "終値 × 投資口数（自己投資口を除く、最新の期の期末の口数を現在の基準に換算）。期末後の増資・自己投資口の取得は反映されない。"
+      - name: net_assets_per_unit_adjusted
+        description: "pbrの分母（現在の口数基準の1口当たり純資産）。"
+      - name: distribution_per_unit_ttm_adjusted
+        description: "distribution_yield_ttmの分子（現在の口数基準）。"
+      - name: distribution_per_unit_ttm_excl_excess_adjusted
+        description: "distribution_yield_ttm_excl_excessの分子（現在の口数基準）。"
+      - name: forecast_distribution_per_unit_annual_adjusted
+        description: "forecast_distribution_yieldの分子（現在の口数基準、12か月換算）。"
+      - name: net_income_per_unit_ttm_adjusted
+        description: "earnings_yield_ttmの分子（現在の口数基準）。"
+      - name: financial_period_end
+        description: "使った決算期の期末日（開示済みの最新の期。無い日はNULL）。"
+      - name: financial_source
+        description: "使った決算期の出所（edinet / tanshin）。"
+        data_tests:
+          - accepted_values:
+              values: ['edinet', 'tanshin']
