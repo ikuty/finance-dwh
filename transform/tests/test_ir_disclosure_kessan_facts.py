@@ -1195,3 +1195,47 @@ def test_run_cf_narrative_is_not_read_from_later_period_rows_when_dividend_prece
     row = m.run(text, "docid-cf2", "2025年３月期 第２四半期決算短信〔日本基準〕（連結）")
     assert row.cf_operating is None
     assert row.cf_cash_end is None
+
+
+_THREE_COL = """２．配当の状況
+年間配当金
+中間期末 期末 合計
+円 銭 円 銭 円 銭
+{rows}
+（注）直近に公表されている配当予想からの修正の有無：無
+３．2027年３月期の業績予想""".format
+
+
+def test_parse_dividend_table_three_columns_forecast_undecided_stays_null() -> None:
+    # 「中間期末 期末 合計」の3列の表。第1・第3四半期末は配当しないので0、予想が「－ －」(未定)は入れない。
+    lines = _THREE_COL(rows="2026年３月期 － 1.00 1.00\n2027年３月期 －\n2027年３月期（予想） － －").split("\n")
+    out = m.parse_dividend_table(lines, "q2_half")
+    assert out["dividend_prior_q1"] == "0"
+    assert out["dividend_prior_q2"] == "0"
+    assert out["dividend_prior_q3"] == "0"
+    assert out["dividend_prior_q4"] == "1.00"
+    assert out["dividend_prior_total"] == "1.00"
+    assert out["dividend_cur_q1"] == "0"
+    assert out["dividend_cur_q2"] == "0"
+    assert "dividend_cur_total" not in out
+    assert not any(k.startswith("dividend_fcst") for k in out)
+
+
+def test_parse_dividend_table_three_columns_annual_with_forecast() -> None:
+    rows = "2025年３月期 5.00 6.00 11.00\n2026年３月期 5.00 7.00 12.00\n2027年３月期（予想） 6.00 7.00 13.00"
+    out = m.parse_dividend_table(_THREE_COL(rows=rows).split("\n"), "annual")
+    assert (out["dividend_cur_q2"], out["dividend_cur_q4"], out["dividend_cur_total"]) == ("5.00", "7.00", "12.00")
+    assert out["dividend_cur_q1"] == "0" and out["dividend_cur_q3"] == "0"
+    assert (out["dividend_fcst_q2"], out["dividend_fcst_q4"], out["dividend_fcst_total"]) == ("6.00", "7.00", "13.00")
+
+
+def test_parse_dividend_table_three_columns_total_mismatch_is_skipped() -> None:
+    rows = "2025年３月期 5.00 6.00 99.00\n2026年３月期 5.00 7.00 12.00\n2027年３月期（予想） 6.00 7.00 13.00"
+    assert m.parse_dividend_table(_THREE_COL(rows=rows).split("\n"), "annual") == {}
+
+
+def test_parse_period_type_interim_settlement_title() -> None:
+    # 「中間期」でなく「中間決算短信」と書く会社(#165)。四半期の語が無くても通期にしない。
+    assert m.parse_period_type("2027年３月期 中間決算短信〔日本基準〕（非連結）") == "q2_half"
+    assert m.parse_period_type("2026年３月期 決算短信〔日本基準〕（連結）") == "annual"
+
