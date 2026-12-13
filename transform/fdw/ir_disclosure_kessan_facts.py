@@ -331,6 +331,8 @@ _DIVIDEND_HEADING_RE = re.compile(r"^[0-9０-９]{1,2}[．.\s]\s*(?:配当の状
 # 無配の0にしてはいけない)は残す。予想の行の注記も残す(分割の考慮で合計が書かれない行がある)。
 _NOTE_MARK_RE = re.compile(r"(?<=\S)\s+[（(]注\s*\d*[）)]\s*(?=[0-9△▲▼])")
 _NEXT_SECTION_RE = re.compile(r"^[0-9０-９]{1,2}[．.\s]")
+# キャッシュ・フローの見出しから、表（期間行）を探す行数の上限（配当の見出しが先にある場合）。
+_CF_TABLE_WINDOW = 10
 _DIVIDEND_SLOTS = ("q1", "q2", "q3", "q4", "total")
 # 決算短信の種類ごとに、当期実績の表に現れる経過済みスロット数。
 _ELAPSED_SLOTS = {"q1": 1, "q2_half": 2, "q3": 3, "annual": 5}
@@ -733,7 +735,13 @@ def run(
 
     # キャッシュ・フローの状況(任意、無い会社もある)
     if "bounds_cf" in bounds:
+        # 配当の表がキャッシュ・フローの説明より前にある(IFRSの会社は1ページ目に配当表、後ろに
+        # 文章でCFの説明を置く)と、配当の見出しを終端にすると範囲が空になり、CFが取れなくなる。
+        # その場合は見出し直後の数行だけを見る(表は見出しの直後にある。文章だけの説明で、
+        # ずっと後ろの財務諸表の期間行を拾わないため)。
         end_cf = bounds.get("bounds_dividend", len(lines))
+        if end_cf <= bounds["bounds_cf"]:
+            end_cf = min(len(lines), bounds["bounds_cf"] + _CF_TABLE_WINDOW)
         cf_rows = _find_period_rows(lines, bounds["bounds_cf"], end_cf)
         if cf_rows:
             vals = cf_rows[0][1]
