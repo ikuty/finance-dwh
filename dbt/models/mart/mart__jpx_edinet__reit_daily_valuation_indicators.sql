@@ -89,7 +89,13 @@ events as (
         t.dist_ttm_incl,
         t.dist_ttm_excl,
         t.ni_ttm,
+        -- 予想の年換算。直近12か月の分配金の1/3〜3倍の外は、予想の口数基準が分割とずれている可能性が高く
+        -- （分割の効力発生前に開示された決算で、予想が分割後の基準で載る。8951の2024-06期）、出さない。
         case when p.months in (6, 12) and p.forecast_distribution_per_unit_adjusted is not null
+                  and (coalesce(t.dist_ttm_incl, t.dist_ttm_excl) is null
+                       or (p.forecast_distribution_per_unit_adjusted + p.forecast_excess_adjusted) * 12.0 / p.months
+                          between coalesce(t.dist_ttm_incl, t.dist_ttm_excl) / 3.0
+                              and coalesce(t.dist_ttm_incl, t.dist_ttm_excl) * 3.0)
             then (p.forecast_distribution_per_unit_adjusted + p.forecast_excess_adjusted) * 12.0 / p.months
         end as forecast_dist_annual,
         p.units_net_adjusted
