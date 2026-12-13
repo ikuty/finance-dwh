@@ -436,7 +436,7 @@ issue #83）。決算期末日時点の「実際の」株数・「実際に支�
 | `earnings_yield` | 株式益回り | `eps_ttm_adjusted / close`（2026-11-01変更、TTMベース） |
 | `dividend_per_share_adjusted` | 調整後1株当たり配当額（累積値そのまま、TTM補正前） | `dividend_per_share × shares_adj_ratio` |
 | `dividend_yield` | 配当利回り（実績） | `dividend_per_share_ttm_adjusted / close`（2026-11-01変更、TTMベース。2026-11-12から決算短信由来の配当を含む） |
-| `dividend_basis` / `dividend_ttm_period_end` | 配当の出所（`edinet`または`tanshin`）とその期末日 | `dividend_yield`がNULLの行はNULL |
+| `dividend_basis` / `dividend_ttm_period_end` | 配当の出所（`edinet`または`tanshin`）とその期末日。実績の直近12か月配当÷終値が100%を超える行は`dividend_basis='out_of_range'`で、配当の列（`dividend_per_share_ttm_adjusted`・`dividend_yield`・`dividend_ttm_period_end`）はNULL（#166。下記） | `dividend_yield`がNULLの行はNULL |
 | `forecast_dividend_per_share_adjusted` / `forecast_dividend_yield` | 予想配当（調整後）と予想配当利回り | `予想年間配当 × (開示日の係数 ÷ 取引日の係数)` / `÷ close` |
 | `forecast_dividend_period_end` | 予想配当の対象期間の期末日 | 年度表記の会社はNULLのことがある |
 | `disclosure_period_end` | その日に可視（開示済み）な、期末が最も新しい期の期末日 | `intermediate__disclosure_events`（EDINETと決算短信を合わせ、期ごとに早いほうの開示で可視になる） |
@@ -617,3 +617,18 @@ BPS（1株当たり純資産）は有価証券報告書（年次）にしか載�
   含む）側にも同様の補正を広げれば、2024年4月の四半期報告書廃止後もQ1/Q3相当の
   タッチポイントが増え、開示から開示までの間隔がさらに滑らかになる可能性がある
   （未検討、別途判断）。
+
+### 配当利回りの外れ値（`dividend_basis='out_of_range'`、#166、2026-12-10）
+
+実績の直近12か月配当÷終値が100%を超える行は、配当の基準が株価とずれている。原因は次の3つで、
+本番のマートでは4銘柄・240行だった。
+
+| 原因 | 銘柄 | 内容 |
+|---|---|---|
+| 決算短信の前期の合計が、分割前の実額 | 8303（1株を14,000,000株に分割、前期末配当40,000,000円）、300A（300分割、6,000円）、410A（666分割、22,392.77円） | 注記が「分割前の実際の配当金の額を記載」。8303の2025年の分割は分割一覧に無く、300A・410Aは上場前の分割で一覧に出ない。調整係数が掛からない。 |
+| EDINETの1株当たり配当額が種類株の配当 | 3223（FY2024-02、32,000円。普通株の配当は決算短信で0） | 剰余金の配当 -32,000,000円で、1,000株の種類株の配当と見られる。 |
+
+機械的に原因を判定できない（注記の文言が会社ごとに違い、分割一覧との突き合わせも一意でない）ため、
+利回りが100%を超える行は`dividend_basis='out_of_range'`とし、配当の列をNULLにする
+（警告テスト`..._dividend_yield_sane`が銘柄を一覧する）。外れ値の閾値（100%）は維持。
+次の通期の開示で配当の基準がそろえば、その期の行は`tanshin`・`edinet`に戻る。
