@@ -733,7 +733,11 @@ def run(
 
     # キャッシュ・フローの状況(任意、無い会社もある)
     if "bounds_cf" in bounds:
+        # 配当の表がキャッシュ・フローの説明より前にある(IFRSの会社は1ページ目に配当表、後ろに
+        # 文章でCFの説明を置く)と、配当の見出しを終端にすると範囲が空になり、CFが取れなくなる。
         end_cf = bounds.get("bounds_dividend", len(lines))
+        if end_cf <= bounds["bounds_cf"]:
+            end_cf = len(lines)
         cf_rows = _find_period_rows(lines, bounds["bounds_cf"], end_cf)
         if cf_rows:
             vals = cf_rows[0][1]
