@@ -63,7 +63,9 @@ def classify_title(title: str) -> str:
 
 
 def parse_period_type(title: str) -> str | None:
-    if "中間期" in title:
+    # 「2027年３月期 中間決算短信」のように「中間期」と書かない会社がある(11件、#165)。
+    # 四半期の語が無いため、判定しないと通期(annual)と誤り、期末日も決算期末になる。
+    if "中間期" in title or "中間決算" in title:
         return "q2_half"
     if "第１四半期" in title or "第1四半期" in title:
         return "q1"
@@ -457,6 +459,67 @@ def _put_dividend_rows(
             put("fcst", all_slots[5 - len(fc):], fc)
 
 
+# 「中間期末 期末 合計」の3列だけの表(第1・第3四半期末の列が無い会社、#165)。実績は左詰め
+# (中間期末、期末、合計の順に、経過した分だけ)、予想は右詰め。無い列(第1・第3四半期末)は、
+# その会社が配当しない四半期末なので0にする。
+_THREE_COL_HEADER_RE = re.compile(r"中間期末\s*期末\s*合計")
+_THREE_COL_SLOTS = ("q2", "q4", "total")
+
+
+def _parse_three_column_table(segment: list[str], period_type: str | None) -> dict[str, str | None] | None:
+    if not any(_THREE_COL_HEADER_RE.search(line) for line in segment[:6]):
+        return None
+    actual: list[list[str | None]] = []
+    forecast: list[list[str | None]] = []
+    for line in segment:
+        line = line.strip()
+        if line.startswith(("(注", "（注")):
+            break
+        m = _PERIOD_ROW_RE.match(line)
+        if not m:
+            continue
+        label = m.group("label")
+        rest = m.group("rest")
+        tokens = _tokenize_dividend(rest)
+        if "予想" in label:
+            # 「－ －」だけの予想は未定の意味なので、値を入れない(0にしない)。
+            if all(_DASH_RE.match(t) for t in rest.split()):
+                forecast.append([])
+            else:
+                forecast.append(tokens)
+        else:
+            actual.append(tokens)
+    if len(actual) != 2 or len(forecast) > 1:
+        return None
+    prior, cur = actual
+    if len(prior) != 3 or any(t is None for t in prior):
+        return None
+    if abs(float(prior[0] or 0) + float(prior[1] or 0) - float(prior[2] or 0)) >= 0.011:
+        return None
+    out: dict[str, str | None] = {}
+
+    def put(prefix: str, slots: dict[str, str | None]) -> None:
+        for slot, value in slots.items():
+            out[f"dividend_{prefix}_{slot}"] = value
+
+    put("prior", {"q1": "0", "q2": prior[0], "q3": "0", "q4": prior[1], "total": prior[2]})
+    n_cur = {"q1": 0, "q2_half": 1, "q3": 1, "annual": 3}.get(period_type or "")
+    if n_cur is not None and len(cur) == n_cur and n_cur > 0:
+        cur_slots: dict[str, str | None] = dict(zip(_THREE_COL_SLOTS, cur))
+        cur_slots["q1"] = "0"
+        if period_type in ("q3", "annual"):
+            cur_slots["q3"] = "0"
+        put("cur", cur_slots)
+    if forecast and forecast[0]:
+        fc = forecast[0]
+        if len(fc) in (2, 3) and all(t is not None for t in fc):
+            fc_slots: dict[str, str | None] = dict(zip(_THREE_COL_SLOTS[3 - len(fc):], fc))
+            fc_slots["q1"] = "0"
+            fc_slots["q3"] = "0"
+            put("fcst", fc_slots)
+    return out
+
+
 def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str, str | None]:
     """「配当の状況」の表を、前期・当期・予想の各5スロット(15列)へ展開する。
 
@@ -485,6 +548,10 @@ def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str,
         )]
         for start in _find_dividend_heading_candidates(lines)
     ]
+    for segment in segments:
+        three = _parse_three_column_table(segment, period_type)
+        if three is not None:
+            return three
     for segment in segments:
         actual: list[list[str | None]] = []
         forecast: list[list[str | None]] = []
