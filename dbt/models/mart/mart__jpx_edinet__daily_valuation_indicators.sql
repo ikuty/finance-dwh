@@ -312,7 +312,7 @@ daily as (
     asof left join disclosure_timeline dt
         on p.code = dt.jpx_code
         and dt.visible_from <= p.file_date
-)
+),
 
 -- 配当利回りの外れ値の除外（#166）: 実績の直近12か月配当÷終値が100%を超える行は、配当の基準が
 -- 株価とずれている（分割前の実額、種類株の配当、上場前の配当）ため、配当の列を出さない。
