@@ -53,9 +53,13 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
 - **本番データでの検証は読み取りのみ**。Mac Mini（tailnet内）に届くのはMac Miniや
   tailnet上で動くセッションだけで、クラウドのセッション（Claude Duet等）は届かない。
   届かないときは、PR本文の「本番データで確かめること」に手順と期待値を書いて渡す。
-- **dbtのSQLを変えたら構文を確かめる**: CIは`dbt parse`だけでSQLを解析しない（#192の
-  カンマ抜けは本番の日次ジョブで初めて失敗した）。JinjaをコンパイルしたSQLをDuckDBの
-  `json_serialize_sql`で解析し、エラーが無いことをPR本文に書く。
+- **dbtのSQLの構文はCIが確かめる**（2026-12-16〜）: CIの`check`ジョブが`dbt compile`後の
+  SQLをモデル・データテスト1件ずつDuckDBのパーサーで解析する（`transform/validate/dbt_sql_syntax.py`。
+  #192のカンマ抜けは以前の`dbt parse`だけのCIを通り、本番の日次ジョブで初めて失敗した）。
+  手元では`cd dbt && DBT_TARGET=ci dbt compile --no-partial-parse --profiles-dir . && cd .. &&
+  python transform/validate/dbt_sql_syntax.py`。見るのは構文だけで、列名・テーブル名の誤りや
+  `select a b`のような別名として読めてしまうカンマ抜け、post_hookは検出しないので、
+  それらは引き続きPR本文の「本番データで確かめること」に書く。
 - **指標を変えたら`docs/mart_indicators.md`も同じPRで更新する**（下記の既存ルール）。
 - **秘密情報**: `.env`・鍵・トークンをコミットしない（PRごとにgitleaksが走る）。
   PR・Issueにも書かない。
@@ -298,4 +302,4 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - 開いている課題はGitHub Issueで管理する（2026-12-16時点で#106・#107・#109・#130・#165・#170）。
 - 未対応: `cleansed__edinet__facts`の`max_file_date`チャンク分割の運用手順の整備（現状は
   手動バッチ実行）。jpx のファイル目録（raw層）・形式A・セクション1以外の取引種別。
-  CIでのdbtのSQLの検証（上記「Claude の作業ルール」参照）。
+  CIでのdbtのSQLの列名・テーブル名の検証（構文は2026-12-16からCIで検証、上記「Claude の作業ルール」参照）。

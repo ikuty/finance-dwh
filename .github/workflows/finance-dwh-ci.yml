@@ -4,7 +4,10 @@ name: finance-dwh - CI
 # DuckDB は組み込み型なのでサービスコンテナは不要（Postgres 版にあった
 # postgres サービスコンテナは廃止。ci ターゲットは :memory: を使う）。
 #   - transform（flows/report/fdw）の Python を mypy --strict + pytest
-#   - dbt プロジェクトを dbt parse で構造検証（レイクの実データは無いので DB 接続はしない）
+#   - dbt プロジェクトを dbt compile で Jinja 展開し（:memory: の DuckDB、レイクの実データ不要）、
+#     コンパイル済み SQL をモデル・データテスト1件ずつ DuckDB のパーサーで構文チェックする
+#     （transform/validate/dbt_sql_syntax.py、2026-12-16追加）。#192 の CTE 間のカンマ抜けは
+#     dbt parse を通り、本番の日次ジョブで初めて失敗したため。列名・テーブル名の誤りは見ない。
 # レイクのフィクスチャを用意できたら、ここに実データでの dbt build を足す余地がある。
 
 on:
@@ -35,8 +38,13 @@ jobs:
       - name: pytest
         run: pytest -q
 
-      - name: dbt parse
+      # dbt compile は parse を含む。ci ターゲットは :memory: でレイクに接続しない
+      - name: dbt compile
         working-directory: dbt
         env:
           DBT_TARGET: ci
-        run: dbt parse --no-partial-parse --profiles-dir .
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: dbt compile --no-partial-parse --profiles-dir .
+
+      - name: dbt SQL syntax check (DuckDB parser)
+        run: python transform/validate/dbt_sql_syntax.py dbt/target/manifest.json
