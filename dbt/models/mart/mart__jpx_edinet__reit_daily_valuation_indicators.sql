@@ -22,6 +22,10 @@
 -- を飛ばして合算しない。最初の期は月数が不明のためNULL）。予想の年換算は、最新の期の月数
 -- （6か月か12か月のときだけ）で12か月に直す。
 --
+-- 中間期の行: 1年決算の投資法人（8985）は、半期報告書(period_type='half')や分配金の無い中間の
+-- 決算短信の行を持つ。通期の利益に含まれる期なので、直近12か月と予想の計算（期の月数を含む）から
+-- 外し、直前の決算期の値を引き継ぐ。1口当たり純資産と口数は中間期の行の値を使う。
+--
 -- 分割調整: 1口当たりの値・口数は、REITマートの`*_adjusted`（現在の口数基準）を使い、株価は
 -- 取引日の累積調整係数で現在の基準にそろえる。比は分割をまたいでも連続する。
 --   pbr = (close × cum_adjustment_factor) / net_assets_per_unit_adjusted
@@ -34,9 +38,11 @@
     format='parquet'
 ) }}
 
-with periods as (
+with all_periods as (
     select
         edinet_code,
+        coalesce(period_type = 'half'
+                 or (source = 'tanshin' and distribution_per_unit_adjusted is null), false) as is_interim,
         left(coalesce(sec_code, max(sec_code) over (partition by edinet_code)), 4) as jpx_code,
         period_end,
         source,
@@ -52,10 +58,18 @@ with periods as (
         forecast_distribution_per_unit_adjusted,
         coalesce(forecast_distribution_in_excess_of_profit_per_unit_adjusted, 0.0) as forecast_excess_adjusted,
         investment_units_outstanding_adjusted
-            - coalesce(treasury_investment_units_adjusted, 0.0) as units_net_adjusted,
+            - coalesce(treasury_investment_units_adjusted, 0.0) as units_net_adjusted
+    from {{ ref('mart__edinet__reit_financial_indicators') }}
+),
+
+-- 決算期（中間期を除く）。monthsは前の決算期の期末からの月数。
+periods as (
+    select
+        *,
         date_diff('month', lag(period_end) over (partition by edinet_code order by period_end), period_end)
             as months
-    from {{ ref('mart__edinet__reit_financial_indicators') }}
+    from all_periods
+    where not is_interim
 ),
 
 -- 各期を最新の期として、直近12か月の分配金・利益を足す。
@@ -78,14 +92,11 @@ ttm as (
     group by p.edinet_code, p.period_end
 ),
 
-events as (
+-- 決算期ごとの直近12か月の値と、次期の予想の年換算。
+fiscal as (
     select
-        p.jpx_code,
         p.edinet_code,
-        p.visible_from,
         p.period_end,
-        p.source,
-        p.net_assets_per_unit_adjusted,
         t.dist_ttm_incl,
         t.dist_ttm_excl,
         t.ni_ttm,
@@ -97,10 +108,29 @@ events as (
                           between coalesce(t.dist_ttm_incl, t.dist_ttm_excl) / 3.0
                               and coalesce(t.dist_ttm_incl, t.dist_ttm_excl) * 3.0)
             then (p.forecast_distribution_per_unit_adjusted + p.forecast_excess_adjusted) * 12.0 / p.months
-        end as forecast_dist_annual,
-        p.units_net_adjusted
+        end as forecast_dist_annual
     from periods p
     join ttm t using (edinet_code, period_end)
+),
+
+events as (
+    select
+        p.jpx_code,
+        p.edinet_code,
+        p.visible_from,
+        p.period_end,
+        p.source,
+        p.net_assets_per_unit_adjusted,
+        f.dist_ttm_incl,
+        f.dist_ttm_excl,
+        f.ni_ttm,
+        f.forecast_dist_annual,
+        p.units_net_adjusted
+    from all_periods p
+    -- 決算期の行は自身、中間期の行は直前の決算期の値になる。
+    asof left join fiscal f
+        on p.edinet_code = f.edinet_code
+        and p.period_end >= f.period_end
     where p.jpx_code is not null and p.visible_from is not null
 ),
 
