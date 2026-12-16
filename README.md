@@ -126,7 +126,7 @@ GitHub上のdefault branchは`main`（PRのbaseは都度明示的に`dev`を指�
 
 | workflow | トリガー | 内容 |
 |---|---|---|
-| `finance-dwh-ci.yml` | push (main) / PR | `mypy --strict` + `pytest` + `dbt parse` |
+| `finance-dwh-ci.yml` | push (main) / PR | `mypy --strict` + `pytest` + `dbt compile` + コンパイル済みSQLのDuckDB構文チェック |
 | `finance-dwh-build-push.yml` | push (main、`transform/**`・`dbt/**`変更時) | transformイメージをビルドしghcr.ioへpush |
 | `finance-dwh-deploy.yml` | 手動（workflow_dispatch） | Tailscale経由でMac Miniへイメージpull・`git pull`反映 |
 | `gitleaks.yml` | push (main) | 秘密情報の継続的チェック |
