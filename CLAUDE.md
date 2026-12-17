@@ -35,6 +35,37 @@ git-flowの修正版。従来の「mainへ直接コミット」は廃止した�
 GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは都度明示的に`dev`を
 指定すること（省略すると`main`向けになってしまう）。
 
+ブランチ保護はrulesetで行う（`protect-dev`・`protect-release`・`protect-main`）。3ブランチとも
+削除・force push禁止、PR必須、必須チェックはCIの`check`ジョブ1つ。
+
+## Claude の作業ルール（Claude Code・Claude Duet 共通、2026-12-16追加）
+
+- **ブランチ・PR**: `dev`から`feature/*`（機能）・`fix/*`（不具合）・`docs/*`（文書）を切り、
+  PRのbaseは必ず`dev`。タイトルとコミットは`種別(範囲): 内容 (#Issue番号)`の形で日本語
+  （例: `fix(mart): … (#107)`）。
+- **PR本文**: 「問題・目的」「変更」「確認したこと」「本番データで確かめること」を分けて書く。
+  確かめていないことを確かめたと書かない。
+- **ユーザーが行うこと**: PRのマージ（squash）、`dev`→`release`→`main`の昇格、Mac Miniへの
+  デプロイ（workflow_dispatch）。Claudeはリリース PR の本文の下書きまで行ってよい。
+- **ユーザーのOKが要る操作**: landingの再抽出（`--force`）、`--full-refresh`、seedの変更、
+  Mac Mini上のデータの削除・移動、ruleset・Secrets・リポジトリ設定の変更、依存の
+  メジャー更新。
+- **本番データでの検証は読み取りのみ**。Mac Mini（tailnet内）に届くのはMac Miniや
+  tailnet上で動くセッションだけで、クラウドのセッション（Claude Duet等）は届かない。
+  届かないときは、PR本文の「本番データで確かめること」に手順と期待値を書いて渡す。
+- **dbtのSQLの構文はCIが確かめる**（2026-12-16〜）: CIの`check`ジョブが`dbt compile`後の
+  SQLをモデル・データテスト1件ずつDuckDBのパーサーで解析する（`transform/validate/dbt_sql_syntax.py`。
+  #192のカンマ抜けは以前の`dbt parse`だけのCIを通り、本番の日次ジョブで初めて失敗した）。
+  手元では`cd dbt && DBT_TARGET=ci dbt compile --no-partial-parse --profiles-dir . && cd .. &&
+  python transform/validate/dbt_sql_syntax.py`。見るのは構文だけで、列名・テーブル名の誤りや
+  `select a b`のような別名として読めてしまうカンマ抜け、post_hookは検出しないので、
+  それらは引き続きPR本文の「本番データで確かめること」に書く。
+- **指標を変えたら`docs/mart_indicators.md`も同じPRで更新する**（下記の既存ルール）。
+- **秘密情報**: `.env`・鍵・トークンをコミットしない（PRごとにgitleaksが走る）。
+  PR・Issueにも書かない。
+- **このファイルの「現状」は、変更をマージするPRの中で更新する**（古いままだと次の
+  セッションが古い前提で動くため）。
+
 ## 固有の設計判断
 
 - **DuckDB は組み込み型（サーバなし）**。永続化される実体はホスト上の **Parquet
@@ -142,10 +173,10 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
   バケット、キー `finance-dwh/run_report.html`、finance-lake と共用）へ上げて Slack へ
   URL 付き通知。`upload_report_to_s3` / `send_slack_notification` は finance-lake の
   `fetch_documents.py` と同実装（失敗はログのみ、`unfurl` 無効）。dbt 失敗時も
-  レポート/S3/Slack まで実行してから非ゼロ終了する。レポートは cleansed の Parquet
-  （`edinet_documents.parquet` / `edinet_facts.parquet`）の行数を数える（DuckDB での
-  読み取りは高速なので、Postgres 版のような「直接数えない」制約は無い）。jpx は未移行
-  のためレポートに含めない。
+  レポート/S3/Slack まで実行してから非ゼロ終了する。レポートは cleansed・
+  intermediate・mart の Parquet の行数を数える（対象は`transform/report/run_report.py`の
+  `COUNTED_RELATIONS`。DuckDB での読み取りは高速なので、Postgres 版のような「直接数えない」
+  制約は無い）。JPX（形式B/C）の行数・最新日も含む（当初は未移行のため含めていなかった）。
 
 ## 2026-09-13以降の主な変更
 
@@ -183,7 +214,7 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
   `mart__edinet__etf_financial_indicators`を新設。実装中に`raw__edinet_document_index`の
   JSON型推論バグ（`fund_code`等5列がDuckDBの`read_json_auto`で`JSON`型に推論され
   `cast(... as varchar)`がJSON直列化された値を返す不具合）を発見・修正した。
-  `feature/etf-cleansed-layer`ブランチにpush済み、`dev`への昇格は未実施。
+  2026-10-20に`dev`へマージ（#62）し、本番デプロイ済み。
 - **`cleansed__edinet__facts`のfull-refresh時メモリ問題への対処**（2026-10-18）:
   上記参照、「既知の制約」（`README.md`）参照。
 - **jquants-dlのcleansed層を追加**（2026-10-25）: `cleansed__jquants__daily_quotes`・
@@ -195,6 +226,21 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
 - **dbt-docs-genサービスを追加**（2026-10-25）: `dbt docs generate`で生成した静的
   ファイルをS3（`finance-dwh/docs/`、既存のikuty-financeバケット共用）へアップロード
   し静的ホスティングする。サービスチェーンの最後（transform完了後）に実行。
+
+## 2026-10-31以降の主な変更（2026-12-16追記）
+
+詳細は各PR・Issue。指標の定義は`docs/mart_indicators.md`。
+
+| 時期 | 変更 | 主なPR・Issue |
+|---|---|---|
+| 2026-10-31 | dbt build後にmartのParquetをVPS（ikuty.com）へ転送する`finance-dwh-mart-transfer`を追加。VPS上のMCPサーバ（`finance-poc/mcp-mart`）が参照する。設計は`docs/mart_transfer_design.md` | #69・#70・#72 |
+| 2026-11-01 | PER・PSR・配当利回り・益回りをTTM（直近12か月）に補正 | #76 |
+| 2026-11-05〜08 | PBRを決算短信（2026-10-01から取り込み、#33）の純資産から推定したBPSで埋める（`intermediate__ir_disclosure__bps_estimates`）。決算短信のバックログ取り込みに時間予算を設け、PDFのテキスト化をPyMuPDFへ変更 | #90・#95・#103（#94） |
+| 2026-11-07 | 東証日報に無い（銘柄, 日付）の株価をJ-Quantsで補完 | #100（#99） |
+| 2026-11-12〜12-13 | 決算短信の配当表を配当のソースに加え、配当利回り・予想配当利回りを追加。配当表の書式の変種に順次対応 | #110（#108）、#165系 |
+| 2026-11-16〜29 | 決算短信の1株当たり純資産の直接利用、開示後の最初の営業日と会計期の列、BPS推定の安全装置の見直し | #131・#135・#153・#162（#106・#139） |
+| 2026-12-09 | REITのマートを拡充（投資口分割の調整列、決算短信だけの期、営業収益・業績予想、元の提出日） | #171〜#180（#170） |
+| 2026-12-13〜16 | REITの日次バリュエーション`mart__jpx_edinet__reit_daily_valuation_indicators`を追加し、中間期の行の扱いを修正 | #191・#195（#107） |
 
 ## 依存
 
@@ -215,6 +261,7 @@ lxml等のC拡張依存は増やさず`html.parser`バックエンドのみ使�
 - DuckDB カタログ・landing・cleansed の Parquet: `/home/ikuty/finance-dwh/data/`
   （HDD 側。`DATA_DIR` としてコンテナに `/data` で bind mount）
 - systemd unit: `/etc/systemd/system/finance-dwh-{transform.service,transform.timer}`・
+  `finance-dwh-mart-transfer.{service,timer}`（2026-10-31追加）・
   `dbt-docs-gen.{service,timer}`（2026-10-25追加）
   （常駐サービスは無い。旧 `finance-dwh-postgres.service` は廃止）
 - systemd テンプレートは `<user>` プレースホルダを持たず `/home/ikuty/...` で確定済み
@@ -224,26 +271,37 @@ lxml等のC拡張依存は増やさず`html.parser`バックエンドのみ使�
 
 jpx 04:01:00 → edinet 04:01:30 → mufg-corporate-actions 04:01:40（週次・月曜のみ）
 → ir-disclosure-dl 04:01:42 → jquants-dl 04:01:43（finance-lake側）→
-**transform 04:01:45** → **dbt-docs-gen 04:01:48**（2026-10-25追加、サービス
-チェーンの最後）→ shutdown 04:02:00。
-`finance-dwh-transform.service` は `After=` で lake 各ジョブの完了を待ち、
-`dbt-docs-gen.service` は `After=finance-dwh-transform.service`（dbt docs generate
-は本体のdbt build完了後のカタログ情報が必要なため）、共有シャットダウンは `After=`
-でその両方の完了を待つ。`finance-lake/systemd/finance-lake-shutdown.service` の
-`After=` には `finance-dwh-transform.service`・`dbt-docs-gen.service` が既に
-追記済み。
+**transform 04:01:45** → **mart-transfer 04:01:46**（2026-10-31追加）→
+**dbt-docs-gen 04:01:48**（サービスチェーンの最後）→ shutdown 04:02:00。
+`finance-dwh-transform.service` は `After=` で lake 各ジョブの完了を待つ。
+`finance-dwh-mart-transfer.service` は `After=finance-dwh-transform.service`、
+`dbt-docs-gen.service` は `After=` に transform と mart-transfer の両方を持つ（dbt docs
+generate は dbt build 完了後のカタログ情報が必要で、mart の配信を docs より優先するため）。
+`finance-lake/systemd/finance-lake-shutdown.service` の `After=` には
+`finance-dwh-transform.service`・`finance-dwh-mart-transfer.service`・`dbt-docs-gen.service`
+が追記済み。
 
-## 現状（2026-10-18 時点）
+## 現状（2026-12-16 時点）
 
-- DuckDB/Parquet化・JPX形式B/C・mufg-corporate-actions・REIT・ETF対応まで実装・
-  本番デプロイ済み（REIT・ETFは`feature/etf-cleansed-layer`のみ未昇格、上記参照）。
-  cleansed層は`cleansed__edinet__facts`のみincremental、他は全量rebuild。
-- mart層: `mart__edinet__financial_indicators`（事業会社）・
-  `mart__edinet__reit_financial_indicators`（REIT）・
-  `mart__edinet__etf_financial_indicators`（ETF）・
-  `mart__jpx_edinet__disclosed_fundamentals`/`daily_valuation_indicators`/
-  `quarterly_fundamentals`が稼働中。指標定義一覧は`docs/mart_indicators.md`。
-- 未了: ETF対応（`feature/etf-cleansed-layer`）のPR作成・レビュー・
-  `dev`→`release`→`main`への昇格。`cleansed__edinet__facts`の`max_file_date`
-  チャンク分割方式の運用手順の整備（現状は手動バッチ実行、スクリプト化は未着手）。
-  jpx のファイル目録（raw層）・形式A・セクション1以外の取引種別は未対応。
+- DuckDB/Parquet化・JPX形式B/C・mufg-corporate-actions・REIT・ETF・J-Quants・決算短信の
+  取り込みまで実装し、本番デプロイ済み（`dev`と`main`に差は無い）。cleansed層は
+  `cleansed__edinet__facts`のみincremental、他は全量rebuild。
+- 決算短信は、レイク側が同じPDFを2つの日付に保存することがあり、cleansedでdocidごとに
+  最初の1行に絞っている（2026-12-17）。レイク側（ir-disclosure-dl）の割り当ての修正は未対応。
+- mart層（7モデル、指標定義は`docs/mart_indicators.md`）:
+
+  | モデル | 内容 |
+  |---|---|
+  | `mart__edinet__financial_indicators` | 事業会社の期ごとの財務指標 |
+  | `mart__edinet__reit_financial_indicators` | REITの期ごとの財務指標 |
+  | `mart__edinet__etf_financial_indicators` | ETFの期ごとの財務指標（絶対額のみ） |
+  | `mart__jpx_edinet__disclosed_fundamentals` | 銘柄（jpx_code）×開示ごとの財務指標 |
+  | `mart__jpx_edinet__daily_valuation_indicators` | 株式の日次バリュエーション（PER・PBR・配当利回り等） |
+  | `mart__jpx_edinet__reit_daily_valuation_indicators` | REITの日次バリュエーション（PBR・分配金利回り等） |
+  | `mart__jpx_edinet__quarterly_fundamentals` | EDINETと決算短信の実績値を1本にまとめたもの（J-Quantsとの比較にも使う） |
+
+- martは毎朝VPSへ転送され、MCPサーバ経由でClaudeから読める（`docs/mart_transfer_design.md`）。
+- 開いている課題はGitHub Issueで管理する（2026-12-16時点で#106・#107・#109・#130・#165・#170）。
+- 未対応: `cleansed__edinet__facts`の`max_file_date`チャンク分割の運用手順の整備（現状は
+  手動バッチ実行）。jpx のファイル目録（raw層）・形式A・セクション1以外の取引種別。
+  CIでのdbtのSQLの列名・テーブル名の検証（構文は2026-12-16からCIで検証、上記「Claude の作業ルール」参照）。

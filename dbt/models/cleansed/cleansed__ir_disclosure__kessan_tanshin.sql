@@ -19,6 +19,11 @@
 -- 実日付(ir_disclosure_kessan_facts.compute_period_end参照、実データ3件で検証済み)。
 -- 「2026年5月8日期」のような月末以外が期末日の変則決算はparse_fiscal_year_endが
 -- Noneを返しperiod_endもNULLになる(既知の制限)。
+--
+-- docidの重複(2026-12-17追加): レイク側が同じPDFを別の日付の配下にもう一度保存する
+-- ことがある(ir-disclosure-dlが取得済みのPDFを別のTDnetイベントへ割り当てる、
+-- 実例: 140120261215597072が12/15と12/16の両方)。docidごとに最初の日付の
+-- 1行だけを残す。
 
 {{ config(
     materialized='external',
@@ -110,3 +115,4 @@ select
 
     try_cast(_loaded_at as timestamptz)                         as _loaded_at
 from {{ source('landing', 'ir_disclosure_kessan_facts') }}
+qualify row_number() over (partition by docid order by file_date, _loaded_at) = 1
