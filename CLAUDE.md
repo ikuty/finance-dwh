@@ -286,6 +286,8 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - DuckDB/Parquet化・JPX形式B/C・mufg-corporate-actions・REIT・ETF・J-Quants・決算短信の
   取り込みまで実装し、本番デプロイ済み（`dev`と`main`に差は無い）。cleansed層は
   `cleansed__edinet__facts`のみincremental、他は全量rebuild。
+- 決算短信は、レイク側が同じPDFを2つの日付に保存することがあり、cleansedでdocidごとに
+  最初の1行に絞っている（2026-12-17）。レイク側（ir-disclosure-dl）の割り当ての修正は未対応。
 - mart層（7モデル、指標定義は`docs/mart_indicators.md`）:
 
   | モデル | 内容 |
