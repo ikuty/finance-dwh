@@ -253,17 +253,38 @@ models:
           - accepted_values:
               values: ['ok', 'no_dividend_table', 'slots_missing', 'dividend_inconsistent', 'no_adjustment_factor']
       - name: dividend_forecast_annual
-        description: "当期の年間予想配当（1株、円、開示日時点の株式数基準、shares_disclosed_cum_adjと対）。通期決算短信は次期の予想。dividend_forecast_statusがok/ok_total_onlyのときのみ値を持つ。「－」と「未定」は区別できない。"
+        description: "当期の年間予想配当（1株、円、開示日時点の株式数基準、shares_disclosed_cum_adjと対）。通期決算短信は次期の予想。dividend_forecast_statusがok/ok_total_only/ok_split_adjustedのときのみ値を持つ。「－」と「未定」は区別できない。"
       - name: dividend_forecast_status
-        description: "ok / ok_total_only（合計だけ予想し内訳が「－」） / no_forecast（予想行が無い） / slots_missing / dividend_inconsistent / no_adjustment_factor。"
+        description: "ok / ok_total_only（合計だけ予想し内訳が「－」） / ok_split_adjusted（期中の分割で合計が「－」。中間・期末を分割比率で換算して合算） / no_forecast（予想行が無い） / total_undetermined（合計が「－」で、分割によるものと確かめられない） / slots_missing / dividend_inconsistent / no_adjustment_factor。"
         data_tests:
           - not_null
           - accepted_values:
-              values: ['ok', 'ok_total_only', 'no_forecast', 'slots_missing', 'dividend_inconsistent', 'no_adjustment_factor']
+              values: ['ok', 'ok_total_only', 'ok_split_adjusted', 'no_forecast', 'total_undetermined', 'slots_missing', 'dividend_inconsistent', 'no_adjustment_factor']
       - name: shares_period_end_cum_adj
         description: "決算短信の期末日時点の累積調整係数（株式数用、効力発生日基準）。実績配当(dividend_ttm)の基準。"
       - name: shares_disclosed_cum_adj
         description: "決算短信の開示日時点の累積調整係数（株式数用、効力発生日基準）。予想配当(dividend_forecast_annual)の基準。"
+
+  - name: intermediate__ir_disclosure__dividend_forecast_revisions
+    description: >
+      業績予想修正のお知らせの年間配当予想を、銘柄×開示日で1行にしたもの（毎回フル rebuild、
+      Parquet、2026-12-20新設、#165）。日次マートの予想配当の時系列に決算短信の予想と並べて使う。
+    columns:
+      - name: jpx_code
+        data_tests: [not_null]
+      - name: disclosed_at
+        data_tests: [not_null]
+      - name: status
+        description: "ok / undetermined（未定） / unknown（読めない）。ok以外は値を持たない。"
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['ok', 'undetermined', 'unknown']
+      - name: is_superseded_period
+        description: "対象期が、その開示までに出ている予想の対象期より古い（マートでは使わない）。"
+        data_tests: [not_null]
+      - name: shares_disclosed_cum_adj
+        description: "開示日時点の累積調整係数（株式数用、効力発生日基準）。"
 
   - name: intermediate__disclosure_events
     description: >

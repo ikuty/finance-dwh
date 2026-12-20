@@ -1239,3 +1239,80 @@ def test_parse_period_type_interim_settlement_title() -> None:
     assert m.parse_period_type("2027年３月期 中間決算短信〔日本基準〕（非連結）") == "q2_half"
     assert m.parse_period_type("2026年３月期 決算短信〔日本基準〕（連結）") == "annual"
 
+
+
+# --- 合計が「－」・配当性向の列・7列の表(2026-12-20、#165) ---------------------------
+
+
+def test_parse_dividend_table_dash_total_with_split_is_null_not_zero() -> None:
+    # 期中の株式分割で中間(分割前)と期末(分割後)を足せず、合計が「－」
+    out = _div("""
+２．配当の状況
+2026年３月期 － 95.00 － 105.00 200.00
+2027年３月期 － 110.00
+2027年３月期(予想) － 22.00 －
+""", "q2_half")
+    assert out["dividend_fcst_q4"] == "22.00"
+    assert out["dividend_fcst_total"] is None
+    assert out["dividend_prior_total"] == "200.00"
+
+
+def test_parse_dividend_table_undetermined_rest_after_paid_interim_is_null() -> None:
+    out = _div("""
+２．配当の状況
+2026年３月期 － 10.00 － 10.00 20.00
+2027年３月期 － 10.00
+2027年３月期(予想) － － －
+""", "q2_half")
+    assert out["dividend_fcst_total"] is None
+
+
+def test_parse_dividend_table_no_dividend_stays_zero() -> None:
+    out = _div("""
+２．配当の状況
+2026年３月期 － 0.00 － 0.00 0.00
+2027年３月期 － 0.00
+2027年３月期(予想) － 0.00 0.00
+""", "q2_half")
+    assert out["dividend_prior_total"] == "0.00"
+    assert out["dividend_fcst_total"] == "0.00"
+
+
+def test_parse_dividend_table_payout_ratio_column_on_half_year_filing() -> None:
+    # 加賀電子(8154)の2027年3月期中間: 合計の右の配当性向26.8が年間配当に入っていた
+    out = _div("""
+２．配当の状況
+2026年３月期 － 60.00 － 80.00 140.00 22.3
+2027年３月期 － 80.00
+2027年３月期（予想） － 100.00 180.00 26.8
+""", "q2_half")
+    assert [out.get(f"dividend_fcst_{s}") for s in ("q2", "q3", "q4", "total")] == [None, "0", "100.00", "180.00"]
+
+
+def test_parse_dividend_table_payout_ratio_column_on_q1_filing() -> None:
+    out = _div("""
+２．配当の状況
+2026年３月期 － 60.00 － 80.00 140.00 22.3
+2027年３月期 －
+2027年３月期（予想） 70.00 － 70.00 140.00 30.3
+""", "q1")
+    assert out["dividend_fcst_total"] == "140.00"
+    assert out["dividend_fcst_q2"] == "70.00"
+    assert "dividend_fcst_q1" not in out
+
+
+def test_parse_dividend_table_seven_columns_after_fiscal_year_change() -> None:
+    # 9628(17か月の期の後)・2301(次が17か月の期)。12か月でない期の行は年間配当として扱わない
+    header = "２．配当の状況\n第１四半期末第２四半期末第３四半期末第４四半期末第５四半期末 期末 合計\n"
+    out = _div(header + """2025年３月期 － 12.00 － － － 25.00 37.00 766 16.0 2.2
+2026年８月期 － － 28.50 － － 28.50 57.00 1,268 27.3 3.1
+2027年８月期（予想） － 20.50 － － － 20.50 41.00 58.4
+""", "annual")
+    assert (out["dividend_prior_total"], out["dividend_fcst_q4"], out["dividend_fcst_total"]) == ("37.00", "20.50", "41.00")
+    assert "dividend_cur_total" not in out
+    out = _div(header + """2025年10月期 - 33.00 - - - 34.00 67.00 898 47.9 6.1
+2026年10月期 - 37.00 - - - 38.00 75.00 992 50.1 6.6
+2028年３月期（予想） - 40.00 - - - 80.00 120.00 71.1
+""", "annual")
+    assert out["dividend_cur_total"] == "75.00"
+    assert "dividend_fcst_total" not in out
