@@ -384,6 +384,30 @@ models:
       - name: _loaded_at
         description: "DWH取り込み時刻(UTC)。"
 
+  - name: cleansed__ir_disclosure__forecast_revisions
+    description: >
+      業績予想・配当予想の修正のお知らせから取り出した修正後の年間配当予想の型付け版
+      （1行=1PDF、毎回フル rebuild、Parquet、2026-12-20新設、#165）。配当予想以外（売上高・利益）は
+      取り出さない。REITは対象外。
+    columns:
+      - name: docid
+        description: "JPX上場会社情報サービス側のPDF文書ID。"
+        data_tests: [not_null, unique]
+      - name: status
+        description: >
+          ok（検算が合い値がある） / undetermined（修正後が未定） / unknown（配当予想の修正だが読めない。
+          理由はreason） / no_dividend（配当予想の修正ではない） / subsidiary（子会社の予想） /
+          correction（以前のお知らせの訂正）。
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["ok", "undetermined", "unknown", "no_dividend", "subsidiary", "correction"]
+      - name: forecast_period_end
+        description: "修正した予想の対象期の期末日（表の前期実績の翌年・題名・本文の順で判定）。"
+      - name: dividend_forecast_annual
+        description: "修正後の年間配当予想（1株、円、開示時点の株式数基準）。status='ok'のときのみ値を持つ。"
+
   - name: cleansed__ir_disclosure__kessan_tanshin
     description: >
       ir-disclosure-dlが取得する決算短信PDFのサマリー情報の型付け版（毎回フル

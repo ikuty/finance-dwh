@@ -124,9 +124,13 @@ def lake_docids_by_date(lake_root: Path) -> dict[str, set[str]]:
 
 
 def landing_docids(landing_root: Path, date: str) -> set[str]:
-    """landing/ir_disclosure_kessan_facts/file_date=<date> に取り込み済みのdocid。
-    読めないParquet(破損)は空集合(=未取り込み扱い)。"""
-    path = landing_root / "ir_disclosure_kessan_facts" / f"file_date={date}" / "part.parquet"
+    """landing/ir_disclosure_kessan_facts/file_date=<date> に取り込み済みのdocid。"""
+    return landing_parquet_docids(landing_root / "ir_disclosure_kessan_facts", date)
+
+
+def landing_parquet_docids(table_dir: Path, date: str) -> set[str]:
+    """table_dir/file_date=<date> に取り込み済みのdocid。読めないParquet(破損)は空集合(=未取り込み扱い)。"""
+    path = table_dir / f"file_date={date}" / "part.parquet"
     try:
         tbl = pq.read_table(path, columns=["docid"])
     except (OSError, pa.ArrowException, KeyError):

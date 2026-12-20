@@ -97,21 +97,37 @@ select
     -- (Q1末・Q2末・Q3末・期末・合計、2026-11-12追加、#108)。landing側で「－」は0、
     -- 空欄・解釈できない行はNULLに正規化済み。スロットの合計と「合計」の整合性判定や
     -- 直近12か月の配当の算出はintermediate層で行う。
+    -- 四半期の値があるのに合計が0の行は、合計欄が「－」（期中の株式分割で単純合算できない、
+    -- または未定）なので、合計をNULLにする（2026-12-20）。抽出器（_drop_dash_totals）も同じ扱いだが、
+    -- それより前に書いたlandingのパーティションには0が残っているため、ここでも直す。
     try_cast(dividend_prior_q1 as decimal(18, 4))                  as dividend_prior_q1,
     try_cast(dividend_prior_q2 as decimal(18, 4))                  as dividend_prior_q2,
     try_cast(dividend_prior_q3 as decimal(18, 4))                  as dividend_prior_q3,
     try_cast(dividend_prior_q4 as decimal(18, 4))                  as dividend_prior_q4,
-    try_cast(dividend_prior_total as decimal(18, 4))               as dividend_prior_total,
+    case when try_cast(dividend_prior_total as decimal(18, 4)) = 0
+            and coalesce(try_cast(dividend_prior_q1 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_prior_q2 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_prior_q3 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_prior_q4 as decimal(18, 4)), 0) > 0
+        then null
+        else try_cast(dividend_prior_total as decimal(18, 4))
+    end                                                            as dividend_prior_total,
     try_cast(dividend_cur_q1 as decimal(18, 4))                    as dividend_cur_q1,
     try_cast(dividend_cur_q2 as decimal(18, 4))                    as dividend_cur_q2,
     try_cast(dividend_cur_q3 as decimal(18, 4))                    as dividend_cur_q3,
     try_cast(dividend_cur_q4 as decimal(18, 4))                    as dividend_cur_q4,
-    try_cast(dividend_cur_total as decimal(18, 4))                 as dividend_cur_total,
+    case when try_cast(dividend_cur_total as decimal(18, 4)) = 0
+            and coalesce(try_cast(dividend_cur_q1 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_cur_q2 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_cur_q3 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_cur_q4 as decimal(18, 4)), 0) > 0
+        then null
+        else try_cast(dividend_cur_total as decimal(18, 4))
+    end                                                            as dividend_cur_total,
     try_cast(dividend_fcst_q1 as decimal(18, 4))                   as dividend_fcst_q1,
     try_cast(dividend_fcst_q2 as decimal(18, 4))                   as dividend_fcst_q2,
     try_cast(dividend_fcst_q3 as decimal(18, 4))                   as dividend_fcst_q3,
     try_cast(dividend_fcst_q4 as decimal(18, 4))                   as dividend_fcst_q4,
-    try_cast(dividend_fcst_total as decimal(18, 4))                as dividend_fcst_total,
+    case when try_cast(dividend_fcst_total as decimal(18, 4)) = 0
+            and coalesce(try_cast(dividend_fcst_q1 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_fcst_q2 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_fcst_q3 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_fcst_q4 as decimal(18, 4)), 0)
+                + case when dividend_fcst_q1 is null then coalesce(try_cast(dividend_cur_q1 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_cur_q2 as decimal(18, 4)), 0) + coalesce(try_cast(dividend_cur_q3 as decimal(18, 4)), 0) else 0 end > 0
+        then null
+        else try_cast(dividend_fcst_total as decimal(18, 4))
+    end                                                            as dividend_fcst_total,
 
     try_cast(_loaded_at as timestamptz)                         as _loaded_at
 from {{ source('landing', 'ir_disclosure_kessan_facts') }}
