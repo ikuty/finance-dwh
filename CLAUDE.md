@@ -241,6 +241,7 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
 | 2026-11-16〜29 | 決算短信の1株当たり純資産の直接利用、開示後の最初の営業日と会計期の列、BPS推定の安全装置の見直し | #131・#135・#153・#162（#106・#139） |
 | 2026-12-09 | REITのマートを拡充（投資口分割の調整列、決算短信だけの期、営業収益・業績予想、元の提出日） | #171〜#180（#170） |
 | 2026-12-13〜16 | REITの日次バリュエーション`mart__jpx_edinet__reit_daily_valuation_indicators`を追加し、中間期の行の扱いを修正 | #191・#195（#107） |
+| 2026-12-20 | 業績予想修正PDFの配当予想を予想配当利回りに反映（`forecast_dividend_basis`を追加）。決算短信の年間配当の合計「－」が0円になる問題を修正 | #165 |
 
 ## 依存
 
@@ -281,11 +282,14 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 `finance-dwh-transform.service`・`finance-dwh-mart-transfer.service`・`dbt-docs-gen.service`
 が追記済み。
 
-## 現状（2026-12-16 時点）
+## 現状（2026-12-20 時点）
 
 - DuckDB/Parquet化・JPX形式B/C・mufg-corporate-actions・REIT・ETF・J-Quants・決算短信の
-  取り込みまで実装し、本番デプロイ済み（`dev`と`main`に差は無い）。cleansed層は
-  `cleansed__edinet__facts`のみincremental、他は全量rebuild。
+  取り込みまで実装し、本番デプロイ済み。cleansed層は`cleansed__edinet__facts`のみ
+  incremental、他は全量rebuild。
+- 業績予想修正PDFの配当予想の取り込み（`load_ir_disclosure_forecast_revision.py`、2026-12-20、#165）は
+  実装済み・未デプロイ。デプロイ後の最初の日次ジョブのバックログで過去分が入り、martに出るのは
+  その次の日次ジョブから。測定の記録は`docs/forecast_revision_measurement/`。
 - 決算短信は、レイク側が同じPDFを2つの日付に保存することがあり、cleansedでdocidごとに
   最初の1行に絞っている（2026-12-17）。レイク側（ir-disclosure-dl）の割り当ての修正は未対応。
 - mart層（7モデル、指標定義は`docs/mart_indicators.md`）:
@@ -305,3 +309,13 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - 未対応: `cleansed__edinet__facts`の`max_file_date`チャンク分割の運用手順の整備（現状は
   手動バッチ実行）。jpx のファイル目録（raw層）・形式A・セクション1以外の取引種別。
   CIでのdbtのSQLの列名・テーブル名の検証（構文は2026-12-16からCIで検証、上記「Claude の作業ルール」参照）。
+
+## 次にやること（2026-12-20 時点）
+
+| 項目 | 内容 | ユーザーのOK |
+|---|---|---|
+| 修正の取り込みの確認 | デプロイ後2回目の日次ジョブの後、PR本文の「本番データで確かめること」を行う | 不要 |
+| 決算短信のlandingの再抽出 | 配当性向の列がある会社（加賀電子等）・7列の表（9628・2301）は、過去分を再抽出しないと直らない。合計「－」の0円はcleansedで直るため再抽出は不要 | 要（`--force`） |
+| 読めない修正 | `unknown`の30件（2026-08-24〜12-18）。行をまたぐ内訳、PDFに文字が無いもの等 | 不要 |
+| 効力発生前の分割を織り込んだ予想 | 注記から見分ける方法を検討（内外テック等） | 不要 |
+| 終わった期の予想の持ち越し | `forecast_dividend_period_end`が過去の行をNULLにするか決める（2026-12-18で51銘柄） | 方針の判断が要る |

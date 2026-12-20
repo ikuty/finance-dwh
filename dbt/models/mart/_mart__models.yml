@@ -379,15 +379,24 @@ models:
       - name: dividend_ttm_period_end
         description: "dividend_yieldの直近12か月配当の期末日（決算期末または決算短信の期末）。dividend_yieldがNULLの行はNULL。"
       - name: forecast_dividend_per_share_adjusted
-        description: "会社予想の年間配当（決算短信の予想行の合計）を当該取引日の株式数基準に換算した1株配当（開示日時点の係数、2026-11-12追加、#108）。"
+        description: "会社予想の年間配当（決算短信の予想行、または業績予想修正のお知らせ。出所はforecast_dividend_basis）を当該取引日の株式数基準に換算した1株配当（開示日時点の係数、2026-11-12追加、#108）。"
       - name: forecast_dividend_yield
         description: >
           予想配当利回り＝forecast_dividend_per_share_adjusted / close（2026-11-12追加、#108）。
-          直近に開示された決算短信の予想配当を次の決算短信まで持ち越す（開示日の翌日から）。
-          予想が未定・抽出できない決算短信は採用せず、直前の予想を持ち越す。
+          直近に開示された予想配当（決算短信・業績予想修正）を次の開示まで持ち越す（開示日の翌日から）。
+          予想が未定・抽出できない決算短信は採用せず、直前の予想を持ち越す。業績予想修正が未定・
+          読めない場合はNULLにする（2026-12-20、#165）。
           通期決算短信は次期、四半期・中間は今期の予想（forecast_dividend_period_end参照）。
       - name: forecast_dividend_period_end
         description: "予想配当の対象期間の期末日（forecast_period_end、年度表記の会社はNULLのことがある）。"
+      - name: forecast_dividend_basis
+        description: >
+          予想配当の出所（2026-12-20追加、#165）。tanshin（決算短信） / revision（業績予想・配当予想の修正の
+          お知らせ） / revision_undetermined（修正後が未定のため予想はNULL） / revision_unknown（修正後の額を
+          読めないため予想はNULL）。予想がまだ無い日はNULL。
+        data_tests:
+          - accepted_values:
+              values: ['tanshin', 'revision', 'revision_undetermined', 'revision_unknown']
       - name: disclosure_period_end
         description: >
           その日に可視（開示済み）な、期末が最も新しい期の期末日（2026-11-16追加、#129）。

@@ -24,8 +24,14 @@
 --
 --   会社が年間の合計だけを予想し、内訳（Q2末・期末）を「－」とする場合（任天堂等）は、
 --   スロットの合計が0・合計が正のとき合計列をそのまま採る（status='ok_total_only'）。
---   合計が「－」（未定、抽出段階で0）でスロットに値がある行は、未定との区別がつかない
---   ため値を出さない（dividend_inconsistent）。
+--
+--   合計が「－」（cleansedでNULL）でスロットに値がある行（2026-12-20、#165）: 期中に株式分割が
+--   あると、分割前の中間配当と分割後の期末配当を単純に足せないため、合計を「－」と書く会社が多い
+--   （2026-08-24以降の短信で、期末予想があるのに合計が「－」のほとんど）。中間期末の後〜期末に効力発生する分割・
+--   併合が分割一覧にあり、中間と期末の額が決まっていれば、各スロットの額を開示日時点の株式数の
+--   基準に換算して足す（status='ok_split_adjusted'）。例: 1:5の分割で中間110円・
+--   期末22円 → 110÷5 + 22 = 44円。分割が見つからない・期末が「－」の行は、未定との区別が
+--   つかないため値を出さない（total_undetermined）。
 --
 -- 整合性の確認（実データ、2026-11-12）: 前期行はQ1〜期末の合計が「合計」列と一致する
 -- 行が98.1%。一致しない行は空欄が詰められてスロットがずれている等のため、値を出さず
@@ -101,6 +107,43 @@ with_factor as (
         and p.file_date <= w.disclosed_at
 ),
 
+-- 分割・併合の効力発生日と株数の比率。intermediate__mufg__corporate_actionsは権利落ち日が
+-- 取引日カレンダーに入るまで（将来の分割を）含まないため、cleansedから直接読む。
+split_events as (
+    select code, effective_date, ratio_before / ratio_after as adj_factor
+    from {{ ref('cleansed__mufg__stock_splits') }}
+    where effective_date is not null and ratio_before > 0 and ratio_after > 0
+    union all
+    select code, effective_date, ratio_before / ratio_after as adj_factor
+    from {{ ref('cleansed__mufg__stock_consolidations') }}
+    where effective_date is not null and ratio_before > 0 and ratio_after > 0
+),
+
+-- 予想の対象期の中間期末より後〜期末に分割・併合がある決算短信について、中間・期末の額を
+-- 開示日時点の株式数の基準に直す倍率。基準日が開示日より前なら、その間の分割の係数を掛け、
+-- 開示日より後なら割る（1:5の分割の前の中間110円は、分割後の開示では×0.2）。
+split_factors as (
+    select
+        w.docid,
+        coalesce(product(e.adj_factor) filter (
+            where e.effective_date > w.q2_end and e.effective_date <= w.disclosed_at), 1)
+            / coalesce(product(e.adj_factor) filter (
+                where e.effective_date > w.disclosed_at and e.effective_date <= w.q2_end), 1) as q2_to_disclosed,
+        coalesce(product(e.adj_factor) filter (
+            where e.effective_date > w.forecast_period_end and e.effective_date <= w.disclosed_at), 1)
+            / coalesce(product(e.adj_factor) filter (
+                where e.effective_date > w.disclosed_at and e.effective_date <= w.forecast_period_end), 1) as q4_to_disclosed
+    from (
+        select docid, jpx_code, disclosed_at, forecast_period_end,
+               last_day(forecast_period_end - interval 6 month) as q2_end
+        from tanshin
+        where rn = 1 and forecast_period_end is not null
+    ) w
+    inner join split_events e on e.code = w.jpx_code
+    group by 1
+    having count(*) filter (where e.effective_date > w.q2_end and e.effective_date <= w.forecast_period_end) > 0
+),
+
 -- 予想の4スロット。四半期・中間は経過済みスロットが当期実績の行にあるため、予想の行を
 -- 優先しつつ当期実績で補う。通期の予想行は5スロットとも予想の行から取る。
 slots as (
@@ -115,7 +158,14 @@ slots as (
 
 calc as (
     select
-        *,
+        s.*,
+        -- 合計が「－」で、分割をまたぐ中間と期末の額がそろっている（中間は支払い済みか、予想に額がある）
+        sf.docid is not null and dividend_fcst_total is null
+            and f_q4 > 0 and coalesce(f_q1, 0) = 0 and coalesce(f_q3, 0) = 0
+            and (f_q2 > 0 or (f_q2 = 0 and period_type in ('q2_half', 'q3'))) as fcst_split,
+        dividend_fcst_total is null and coalesce(f_q1, 0) + coalesce(f_q2, 0) + coalesce(f_q3, 0)
+            + coalesce(f_q4, 0) > 0 as fcst_total_dash,
+        cast(round(f_q2 * sf.q2_to_disclosed + f_q4 * sf.q4_to_disclosed, 4) as decimal(18, 4)) as fcst_split_value,
         -- 実績ベース: 必要なスロットがそろっているか、整合性（前期行/通期の当期行の合計）が取れているか
         case period_type
             when 'annual' then
@@ -160,7 +210,8 @@ calc as (
         ) is null as table_absent,
         shares_period_end_cum_adj is null or shares_period_end_cum_adj = 0 as factor_missing,
         shares_disclosed_cum_adj is null or shares_disclosed_cum_adj = 0 as disclosed_factor_missing
-    from slots
+    from slots s
+    left join split_factors sf on sf.docid = s.docid
 )
 
 select
@@ -189,12 +240,16 @@ select
         else 'ok'
     end as dividend_ttm_status,
     case
+        when not (table_absent or fcst_absent or disclosed_factor_missing) and fcst_split then fcst_split_value
         when table_absent or fcst_absent or disclosed_factor_missing or not fcst_slots_present
             or not (fcst_consistent or fcst_total_only) then null
         else dividend_fcst_total
     end as dividend_forecast_annual,
     case
         when table_absent or fcst_absent then 'no_forecast'
+        when fcst_split and disclosed_factor_missing then 'no_adjustment_factor'
+        when fcst_split then 'ok_split_adjusted'
+        when fcst_total_dash then 'total_undetermined'
         when not fcst_slots_present then 'slots_missing'
         when not (fcst_consistent or fcst_total_only) then 'dividend_inconsistent'
         when disclosed_factor_missing then 'no_adjustment_factor'
