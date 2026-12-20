@@ -50,6 +50,10 @@ from pathlib import Path
 from prefect import flow, get_run_logger, task
 
 from flows.load_edinet import load_edinet_csv_facts_backlog, load_edinet_csv_facts_recent
+from flows.load_ir_disclosure_forecast_revision import (
+    load_ir_disclosure_forecast_revision_backlog,
+    load_ir_disclosure_forecast_revision_recent,
+)
 from flows.load_ir_disclosure_kessan import (
     load_ir_disclosure_kessan_backlog,
     load_ir_disclosure_kessan_recent,
@@ -257,6 +261,12 @@ def daily_transform() -> str:
         f"{ir_disclosure_loaded['dates']} 日 / {ir_disclosure_loaded['rows']} 件"
     )
 
+    forecast_revision_loaded = load_ir_disclosure_forecast_revision_recent()
+    logger.info(
+        f"landing 取り込み(ir-disclosure-dl業績予想修正・直近分): "
+        f"{forecast_revision_loaded['dates']} 日 / {forecast_revision_loaded['rows']} 件"
+    )
+
     ir_disclosure_reit_loaded = load_ir_disclosure_reit_recent()
     logger.info(
         f"landing 取り込み(ir-disclosure-dl REIT決算短信iXBRL・直近分): "
@@ -301,6 +311,13 @@ def daily_transform() -> str:
         f"landing 取り込み(ir-disclosure-dl決算短信・バックログ): "
         f"{ir_disclosure_backlog_loaded['dates']} 日 / {ir_disclosure_backlog_loaded['rows']} 件 "
         f"(未処理のバックログ残り {ir_disclosure_backlog_loaded['remaining']} 日)"
+    )
+
+    forecast_revision_backlog_loaded = load_ir_disclosure_forecast_revision_backlog()
+    logger.info(
+        f"landing 取り込み(ir-disclosure-dl業績予想修正・バックログ): "
+        f"{forecast_revision_backlog_loaded['dates']} 日 / {forecast_revision_backlog_loaded['rows']} 件 "
+        f"(未処理のバックログ残り {forecast_revision_backlog_loaded['remaining']} 日)"
     )
 
     ir_disclosure_reit_backlog_loaded = load_ir_disclosure_reit_backlog()

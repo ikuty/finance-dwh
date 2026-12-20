@@ -94,7 +94,8 @@
 -- dividend_yield・dividend_per_share_ttm_adjustedの配当は、2026-11-12から決算短信の配当表由来の
 -- 直近12か月配当を含む時系列（dividend_timeline、出所はdividend_basis）を使う。半期報告書に
 -- 1株配当が載らず、半期開示が最新の期間に全銘柄でNULLになっていた問題への対応(#108)。
--- 予想ベースの配当利回り（forecast_dividend_yield）も別列で持つ（決算短信の予想年間配当÷close）。
+-- 予想ベースの配当利回り（forecast_dividend_yield）も別列で持つ（決算短信または業績予想修正の
+-- 予想年間配当÷close、出所はforecast_dividend_basis）。
 --
 -- disclosure_period_end・fiscal_quarter・is_first_day_after_disclosure(2026-11-16追加、#129):
 -- バリュエーション履歴を四半期ごとに取得するための列。intermediate__disclosure_events
@@ -240,20 +241,45 @@ dividend_timeline as (
     where period_end is not null
 ),
 
--- 配当（予想・当期の年間配当）の時系列（#108）: 決算短信の予想行の合計。会社が直近に開示した
--- 予想を次の決算短信まで持ち越す（期末ではなく開示日の新しいものを採る）。株式数の基準は
--- 開示日時点（fc_cum_adj、予想は開示時点の株式数で載るため）。算出できない決算短信
--- （予想が未定・抽出できない等）は事象に含めず、直前の予想を持ち越す。
+-- 配当（予想・当期の年間配当）の時系列（#108、2026-12-20に業績予想修正を追加 #165）: 会社が直近に
+-- 開示した予想を、次の開示まで持ち越す（期末ではなく開示日の新しいものを採る）。出所は2つ:
+--   tanshin  : 決算短信の予想行（合計、または分割をまたぐ中間・期末の換算）。算出できない決算短信
+--              （予想が未定・抽出できない等）は事象に含めず、直前の予想を持ち越す。
+--   revision : 業績予想・配当予想の修正のお知らせ。修正後の額が未定・読めない場合は、修正前の予想が
+--              もう有効でないため、値をNULLにする（出所は revision_undetermined / revision_unknown）。
+-- 対象期が既に出ている予想より古い修正（is_superseded_period）は使わない。同じ日に両方あれば決算短信を
+-- 採る（修正後の予想が載っているため）。株式数の基準は開示日時点（fc_cum_adj）。
 forecast_events as (
-    select
-        jpx_code,
-        cast(disclosed_at as timestamp) + interval 1 day as visible_from,
-        forecast_period_end                              as fc_period_end,
-        dividend_forecast_annual                         as fc_value,
-        shares_disclosed_cum_adj                         as fc_cum_adj
-    from {{ ref('intermediate__ir_disclosure__dividend_ttm') }}
-    where dividend_forecast_status in ('ok', 'ok_total_only')
-    qualify row_number() over (partition by jpx_code, disclosed_at order by period_end desc) = 1
+    select jpx_code, visible_from, fc_period_end, fc_value, fc_cum_adj, fc_basis
+    from (
+        select
+            jpx_code,
+            cast(disclosed_at as timestamp) + interval 1 day as visible_from,
+            forecast_period_end                              as fc_period_end,
+            dividend_forecast_annual                         as fc_value,
+            shares_disclosed_cum_adj                         as fc_cum_adj,
+            'tanshin'                                        as fc_basis,
+            2                                                as prio,
+            period_end                                       as order_key
+        from {{ ref('intermediate__ir_disclosure__dividend_ttm') }}
+        where dividend_forecast_status in ('ok', 'ok_total_only', 'ok_split_adjusted')
+        union all
+        select
+            jpx_code,
+            cast(disclosed_at as timestamp) + interval 1 day as visible_from,
+            forecast_period_end                              as fc_period_end,
+            dividend_forecast_annual                         as fc_value,
+            shares_disclosed_cum_adj                         as fc_cum_adj,
+            case status when 'ok' then 'revision' else 'revision_' || status end as fc_basis,
+            1                                                as prio,
+            forecast_period_end                              as order_key
+        from {{ ref('intermediate__ir_disclosure__dividend_forecast_revisions') }}
+        where not is_superseded_period
+          and (status != 'ok' or shares_disclosed_cum_adj is not null)
+    )
+    qualify row_number() over (
+        partition by jpx_code, visible_from order by prio desc, order_key desc nulls last
+    ) = 1
 ),
 
 -- 開示イベントの時系列（#129）: その日までに可視になった期のうち、期末が最も新しい期を持ち越す。
@@ -294,7 +320,7 @@ daily as (
         b.best.basis as bps_timeline_basis, b.best.period_end as bps_timeline_period_end,
         d.best.div_ttm as div_timeline_ttm, d.best.div_cum_adj as div_timeline_cum_adj,
         d.best.basis as div_timeline_basis, d.best.period_end as div_timeline_period_end,
-        fe.fc_value, fe.fc_cum_adj, fe.fc_period_end,
+        fe.fc_value, fe.fc_cum_adj, fe.fc_period_end, fe.fc_basis,
         dt.best.period_end as disc_period_end, dt.best.fiscal_quarter as disc_fiscal_quarter
     from prices p
     asof left join fundamentals f
@@ -357,6 +383,8 @@ select
         then fc_value * fc_cum_adj / file_date_cum_adj end as forecast_dividend_per_share_adjusted,
     case when fc_value is not null and fc_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then fc_period_end end as forecast_dividend_period_end,
+    case when fc_value is null or (fc_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0)
+        then fc_basis end as forecast_dividend_basis,
     case when bps_timeline_bps is not null and bps_timeline_bps != 0 and bps_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then close / (bps_timeline_bps * bps_timeline_cum_adj / file_date_cum_adj) end as pbr,
     case when bps_timeline_bps is not null and bps_timeline_bps != 0 and bps_timeline_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0

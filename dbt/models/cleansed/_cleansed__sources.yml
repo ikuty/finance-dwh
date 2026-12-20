@@ -59,6 +59,14 @@ sources:
           再抽出で埋めるまでの暫定、#108）。
         meta:
           external_location: "read_parquet('{{ env_var('LANDING_ROOT', '/data/landing') }}/ir_disclosure_kessan_facts/*/part.parquet', hive_partitioning=false, union_by_name=true)"
+      - name: ir_disclosure_forecast_revision_facts
+        description: >
+          ir-disclosure-dlが取得する業績予想修正PDF（disclosure_kind=forecast_revision）から取り出した
+          修正後の年間配当予想（全列 text、2026-12-20追加、#165）。file_date=YYYY-MM-DDで日付分割。
+          load_ir_disclosure_forecast_revision_recent/backlogタスクが書く。値はstatus='ok'の行だけが持つ
+          （状態の意味はir_disclosure_forecast_revision_facts.pyのdocstring参照）。
+        meta:
+          external_location: "read_parquet('{{ env_var('LANDING_ROOT', '/data/landing') }}/ir_disclosure_forecast_revision_facts/*/part.parquet', hive_partitioning=false)"
       - name: ir_disclosure_reit_ixbrl_facts
         description: >
           ir-disclosure-dlが取得するREIT(投資法人)決算短信iXBRLの`tse-re-t:`タクソノミ

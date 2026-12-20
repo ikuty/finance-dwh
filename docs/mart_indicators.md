@@ -55,7 +55,7 @@ mart層の各指標について、どのような計算式・ソースで集計�
 | `earnings_yield` | `t`の終値 | `eps_ttm` | TTM 12か月 | `adj_ratio` |
 | `psr` | `t`の終値（`market_cap`経由） | `sales_ttm`・`shares_outstanding` | 売上: TTM 12か月 / 株数: 期末時点 | 株数: `shares_adj_ratio`（期末側は効力発生日基準、`t`側は`close`と同じ権利落ち日基準）。売上は不要 |
 | `dividend_yield` | `t`の終値 | **期末が最も新しい直近12か月配当**（EDINETのTTM配当、または決算短信の配当表から算出。出所は`dividend_basis`） | TTM 12か月 | 配当自身の`period_end`の係数（効力発生日基準） ÷ `t`の係数（権利落ち日基準） |
-| `forecast_dividend_yield` | `t`の終値 | 直近の決算短信の**予想年間配当** | 予想（当期、通期決算短信は次期） | 開示日時点の係数（効力発生日基準） ÷ `t`の係数 |
+| `forecast_dividend_yield` | `t`の終値 | 直近の決算短信または業績予想修正の**予想年間配当**（出所は`forecast_dividend_basis`） | 予想（当期、通期決算短信は次期） | 開示日時点の係数（効力発生日基準） ÷ `t`の係数 |
 | `pbr` | `t`の終値 | **期末が最も新しいBPS**（EDINET年次のBPS、または決算短信の純資産からの推定BPS。出所は`pbr_basis`） | **期末時点**（TTM化しない）。直近の開示が半期・四半期でも、決算短信があれば最新期末の推定BPSを使う | BPS自身の`period_end`の係数 ÷ `t`の係数（`adj_ratio`と同じ権利落ち日基準） |
 | `market_cap` | `t`の終値 | `shares_outstanding` | 期末時点（調整係数を`period_end`で取得するため期末扱い） | `shares_adj_ratio` |
 | `eps_adjusted` / `dividend_per_share_adjusted` | - | `eps` / `dividend_per_share` | 期首からの**累計**（TTM補正前） | `adj_ratio` / `shares_adj_ratio` |
@@ -439,6 +439,7 @@ issue #83）。決算期末日時点の「実際の」株数・「実際に支�
 | `dividend_basis` / `dividend_ttm_period_end` | 配当の出所（`edinet`または`tanshin`）とその期末日。実績の直近12か月配当÷終値が100%を超える行は`dividend_basis='out_of_range'`で、配当の列（`dividend_per_share_ttm_adjusted`・`dividend_yield`・`dividend_ttm_period_end`）はNULL（#166。下記） | `dividend_yield`がNULLの行はNULL |
 | `forecast_dividend_per_share_adjusted` / `forecast_dividend_yield` | 予想配当（調整後）と予想配当利回り | `予想年間配当 × (開示日の係数 ÷ 取引日の係数)` / `÷ close` |
 | `forecast_dividend_period_end` | 予想配当の対象期間の期末日 | 年度表記の会社はNULLのことがある |
+| `forecast_dividend_basis` | 予想配当の出所（`tanshin` / `revision` / `revision_undetermined` / `revision_unknown`。2026-12-20追加、#165） | 下記「予想配当の出所」参照。`revision_undetermined`・`revision_unknown`の間は予想配当の列がNULL |
 | `disclosure_period_end` | その日に可視（開示済み）な、期末が最も新しい期の期末日 | `intermediate__disclosure_events`（EDINETと決算短信を合わせ、期ごとに早いほうの開示で可視になる） |
 | `fiscal_quarter` | `disclosure_period_end` の会計期（`1Q` / `2Q` / `3Q` / `4Q`、通期は`4Q`） | 期種から機械的に決まる（q1→1Q、q2/half→2Q、q3→3Q、annual→4Q）。期種が取れない決算短信の期（約15件）はNULL |
 | `is_first_day_after_disclosure` | その期が最初に反映される営業日だけ `true` | 直前の取引日と `disclosure_period_end` が違う日 |
@@ -486,17 +487,38 @@ EDINETの半期報告書には1株当たり配当額が載らないため、通�
   EDINETのTTM配当 > 決算短信 > TTM配当がNULLのEDINET行。決算短信は開示日の翌日から参照できる。
   最新の期末の配当が取れない場合は、古い配当を繰り越さず`dividend_yield`をNULLにする
   （PBRと同じ方針）。
-- **予想配当利回り**（`forecast_dividend_yield`）は、直近の決算短信の予想行の合計
-  （四半期・中間は経過済みスロットと合算して合計列と一致を確認）を、次の決算短信まで
-  持ち越す。通期決算短信は次期、四半期・中間は今期の予想。合計だけ予想して内訳が「－」の会社
+- **予想配当利回り**（`forecast_dividend_yield`）は、直近の開示（決算短信、または業績予想修正）の
+  予想年間配当を、次の開示まで持ち越す。決算短信は予想行の合計を使う（四半期・中間は経過済み
+  スロットと合算して合計列と一致を確認）。通期決算短信は次期、四半期・中間は今期の予想。合計だけ予想して内訳が「－」の会社
   （任天堂等）は合計をそのまま使う。予想が未定・抽出できない決算短信は採用せず、直前の予想を
   持ち越す。
 - **株式数の基準**: 実績は決算短信の期末日時点の効力発生日基準の係数、予想は開示日時点の係数
   （予想は開示時点の株式数で載るため）。
 
+**予想配当の出所**（`forecast_dividend_basis`、2026-12-20追加、#165）:
+
+| 値 | 予想年間配当 | 例 |
+|---|---|---|
+| `tanshin` | 決算短信の予想行の合計 | 通常 |
+| `tanshin`（合計が「－」） | 期中の分割をまたぐ中間・期末を、分割一覧の比率で開示日時点の基準に換算して合算（`ok_split_adjusted`） | 1:5の分割、中間110円・期末22円 → 110÷5＋22＝44円 |
+| `revision` | 業績予想修正のお知らせ（PDF）の修正後の合計 | 検算（合計＝中間＋期末等）が合い、対象期が分かるものだけ |
+| `revision_undetermined` / `revision_unknown` | NULL（修正後が未定 / 修正はあるが読めない） | 修正前の予想はもう有効でないため、持ち越さない |
+
+| 競合 | 採るもの |
+|---|---|
+| 同じ日に決算短信と修正 | 決算短信 |
+| 同じ日に修正が複数 | 時刻が最も遅いもの |
+| 既に出ている予想より古い期の修正 | 使わない（`is_superseded_period`） |
+| 業績だけの修正・子会社の予想・訂正・REIT | 使わない（直前の予想を持ち越す） |
+
+決算短信の合計が「－」で、期末が未定・分割一覧に該当なしの場合は`total_undetermined`とし、値を出さない
+（それまで0円になっていた）。
+
 既知の限界:
 
-- 「－」（無配）と「未定」を区別できない（予想が未定の会社は予想配当0と出る可能性がある）。
+- 合計が「－」で中間・期末に額が無い行は、無配と「未定」を区別できない（予想配当0と出る可能性がある）。
+- 効力発生前の分割を織り込んだ額で予想を書く会社は、効力発生後に二重に換算される（2026-12時点で内外テック等）。
+- 終わった期の予想が、次の予想が出るまで残る銘柄がある（`forecast_dividend_period_end`で見分ける）。
 - 記念配当・特別配当は直近12か月にそのまま入り、利回りが一時的に跳ねる（EDINETベースのTTMと同じ）。
 - 分割をまたぐ年は、スロット間で株式数の基準が異なる可能性がある（注記で「分割前の実際の
   配当金の額を記載」とする会社と、遡及修正する会社が混在し、機械的な判定はできない）。

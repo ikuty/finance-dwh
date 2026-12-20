@@ -431,6 +431,55 @@ def _split_dividend_rows(
     return [prior, cur], [tokens for _, tokens in forecast]
 
 
+def _sum_tokens(tokens: list[str | None]) -> float:
+    return sum(float(t) for t in tokens if t is not None)
+
+
+def _trim_payout_columns(
+    prior: list[str | None], cur: list[str | None], fc: list[str | None], n_elapsed: int
+) -> list[str | None]:
+    """四半期・中間の予想行から、合計の右にある列(配当性向等)を除く。
+
+    四半期の表は「合計」までの5列が普通だが、配当性向を足す会社がある(加賀電子8154の
+    「－ 100.00 180.00 26.8」。右詰めで読むと配当性向26.8が年間配当になる)。列の数は、
+    空欄の無い前期行の長さ(5+余分な列)で分かる。"""
+    extra = len(prior) - 5
+    n_remaining = 5 - n_elapsed
+    if extra <= 0 or len(fc) != n_remaining + extra:
+        return fc
+    trimmed = fc[:n_remaining]
+    total = trimmed[-1]
+    if total is not None and abs(_sum_tokens(cur[:n_elapsed]) + _sum_tokens(trimmed[:-1]) - float(total)) < 0.011:
+        return trimmed
+    # 配当性向を空欄にして5スロットすべてを書いた行とも読めるときは、合計が合うほうを採る。
+    if len(fc) == 5 and None not in fc and _quarters_match_total(fc):
+        return fc
+    return trimmed
+
+
+def _drop_dash_totals(out: dict[str, str | None]) -> dict[str, str | None]:
+    """四半期の値があるのに合計が「－」の行は、合計をNULLにする(0円ではない)。
+
+    「－」は無配の0として読むが、期中に株式分割があると、分割前の中間配当と分割後の期末配当を
+    足せないため合計を「－」と書く会社が多い(2026-08-24以降の短信で66件)。年間の額は
+    intermediate__ir_disclosure__dividend_ttmが分割比率で換算して求める。予想の行は、経過した
+    四半期(当期実績の行)に配当があって残りが全部「－」(未定)の場合も合計をNULLにする。"""
+
+    def paid(prefix: str) -> float:
+        return _sum_tokens([out.get(f"dividend_{prefix}_{q}") for q in ("q1", "q2", "q3", "q4")])
+
+    for prefix in ("prior", "cur", "fcst"):
+        key = f"dividend_{prefix}_total"
+        total = out.get(key)
+        if total is None or float(total) != 0:
+            continue
+        # 通期の予想は次の期のものなので、当期の実績とは比べない(予想行にQ1があれば全スロットがある)。
+        elapsed = paid("cur") if prefix == "fcst" and out.get("dividend_fcst_q1") is None else 0.0
+        if paid(prefix) + elapsed > 0:
+            out[key] = None
+    return out
+
+
 def _put_dividend_rows(
     out: dict[str, str | None],
     period_type: str | None,
@@ -452,6 +501,8 @@ def _put_dividend_rows(
         put("cur", all_slots, cur[:5])
     if forecast:
         fc = forecast[0]
+        if n is not None and n < 5:
+            fc = _trim_payout_columns(prior, cur, fc, n)
         if period_type == "annual":
             if len(fc) >= 5:
                 put("fcst", all_slots, fc[:5])
@@ -520,7 +571,49 @@ def _parse_three_column_table(segment: list[str], period_type: str | None) -> di
     return out
 
 
+# 決算期の変更で12か月を超える期がある会社の表は、「第４四半期末 第５四半期末」が加わり、期末と合計が
+# 6・7列目になる(9628・2301)。5列の表として読むと、期末・合計に第４・第５四半期末の「－」が入る。
+_SEVEN_COL_HEADER_RE = re.compile(r"第[4４]四半期末\s*第[5５]四半期末")
+_LABEL_YEAR_MONTH_RE = re.compile(r"(\d{1,4})年(\d{1,2})月期")
+
+
+def _parse_seven_column_table(segment: list[str], period_type: str | None) -> dict[str, str | None] | None:
+    """7列の表の通期の行を5スロットに直す。12か月でない期の行(1つ前の行の決算期末からちょうど
+    1年後でない)は、年間配当として扱えないのでNULLのままにする。"""
+    if not any(_SEVEN_COL_HEADER_RE.search(line) for line in segment[:6]):
+        return None
+    rows: list[tuple[int, int, bool, list[str | None]]] = []
+    for line in segment:
+        m = _PERIOD_ROW_RE.match(line.strip())
+        label = _LABEL_YEAR_MONTH_RE.search(m.group("label")) if m else None
+        if m and label:
+            rows.append((
+                int(label.group(1)), int(label.group(2)), "予想" in m.group("label"),
+                _tokenize_dividend(m.group("rest")),
+            ))
+    out: dict[str, str | None] = {}
+    # 四半期の短信は、空欄の位置を種類(period_type)から決められないので読まない。
+    if period_type != "annual" or [r[2] for r in rows] not in ([False, False], [False, False, True]):
+        return out
+    for i, prefix in enumerate(("prior", "cur", "fcst")[:len(rows)]):
+        year, month, _, tokens = rows[i]
+        if i > 0 and (year, month) != (rows[i - 1][0] + 1, rows[i - 1][1]):
+            continue
+        # 第４・第５四半期末に配当がある行は、5スロットに直せない。
+        if len(tokens) < 7 or None in tokens[:7] or _sum_tokens(tokens[3:5]) != 0:
+            continue
+        for slot, value in zip(_DIVIDEND_SLOTS, tokens[:3] + tokens[5:7]):
+            out[f"dividend_{prefix}_{slot}"] = value
+    return out
+
+
 def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str, str | None]:
+    """配当表を前期・当期・予想の各5スロット(15列)へ展開する。合計が「－」で四半期の値がある行は
+    合計をNULLにする(_drop_dash_totals)。表の読み方は_parse_dividend_slots参照。"""
+    return _drop_dash_totals(_parse_dividend_slots(lines, period_type))
+
+
+def _parse_dividend_slots(lines: list[str], period_type: str | None) -> dict[str, str | None]:
     """「配当の状況」の表を、前期・当期・予想の各5スロット(15列)へ展開する。
 
     実機確認(2026-11-12、決算短信31,892件)で判明したレイアウトの規則:
@@ -549,6 +642,9 @@ def parse_dividend_table(lines: list[str], period_type: str | None) -> dict[str,
         for start in _find_dividend_heading_candidates(lines)
     ]
     for segment in segments:
+        seven = _parse_seven_column_table(segment, period_type)
+        if seven is not None:
+            return seven
         three = _parse_three_column_table(segment, period_type)
         if three is not None:
             return three
