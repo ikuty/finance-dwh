@@ -1,0 +1,6 @@
+# /etc/dwh-rerun/jobs.conf  (Mac Mini 側, root 所有 644)
+# GitHub Actions から再実行してよい systemd ユニットの一覧。ここに無いものは動かせない。
+# <job名>  <ユニット名>
+#   job名: 英小文字・数字・ハイフン(ワークフローの選択肢と合わせる)
+transform        finance-dwh-transform.service
+mart-transfer    finance-dwh-mart-transfer.service

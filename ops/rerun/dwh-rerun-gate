@@ -1,0 +1,22 @@
+#!/bin/sh
+# /usr/local/bin/dwh-rerun-gate  (Mac Mini 側, root 所有 755)
+# sshd の ForceCommand から呼ばれる。dwhrerun ユーザーが SSH で頼めるのは
+#   ready | start <job> | status <job> | log <job> <invocation> <lines>
+# だけで、どれも root の dwh-rerun-helper に渡す（helper が jobs.conf と照らして細かく確かめる）。
+# 英小文字・数字・ハイフン・空白以外を含むもの、長すぎるもの、知らない動詞は断る（終了コード 2）。
+export LC_ALL=C
+cmd="$SSH_ORIGINAL_COMMAND"
+refuse() { echo "dwh-rerun-gate: not allowed: $cmd" >&2; exit 2; }
+
+case "$cmd" in
+  "" | *[!a-z0-9\ -]*) refuse ;;
+esac
+[ "${#cmd}" -le 120 ] || refuse
+
+set -f          # no globbing when splitting into words
+set -- $cmd
+case "$1" in
+  ready|start|status|log) ;;
+  *) refuse ;;
+esac
+exec sudo -n /usr/local/bin/dwh-rerun-helper "$@"

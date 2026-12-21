@@ -1,0 +1,86 @@
+name: finance-dwh - Rerun daily jobs
+
+# 日次ジョブ（transform → mart-transfer）を Mac Mini で再実行する。設計: ops/rerun/README.md
+# workflow_dispatch による手動トリガーのみ（Actions 画面、または Claude Duet が GitHub API で起動）。
+# finance-dwh-deploy.yml と同じく、GitHub のランナーが Tailscale（tag:ci）で tailnet に入り、SSH で
+# Mac Mini へつなぐ。ただし使う鍵は制限付きユーザー dwhrerun 専用で、Mac Mini 側のゲート
+# （ops/rerun/dwh-rerun-gate）が jobs.conf のユニットの ready / start / status / log しか通さない。
+# 電源は扱わない。Mac Mini が起動していること（finance-tools の power ワークフローで先に up）。
+#
+# Secrets:
+#   TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET / MAC_MINI_HOST … deploy と共用（登録済み）
+#   RERUN_SSH_PRIVATE_KEY   … dwhrerun 用の秘密鍵（deploy の SSH_PRIVATE_KEY とは別）
+#   MAC_MINI_KNOWN_HOSTS    … Mac Mini のホスト鍵（known_hosts の1行。なりすまし防止）
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "daily = transform → 成功したら mart-transfer / transform だけ / mart-transfer だけ"
+        type: choice
+        options: [daily, transform, mart-transfer]
+        default: daily
+      timeout_min:
+        description: 1ジョブの待ち時間の上限（分）。過ぎてもジョブは止めず、このワークフローだけ失敗にする
+        type: string
+        default: "90"
+      log_lines:
+        description: ジョブごとに出すログ末尾の行数（0-500）。このリポジトリは公開なので Actions のログも公開される。既定は出さない
+        type: string
+        default: "0"
+
+concurrency:
+  group: finance-dwh-rerun   # 再実行を重ねない
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ops/rerun
+          persist-credentials: false
+
+      - name: Connect to tailnet
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Rerun ${{ inputs.target }}
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          TIMEOUT_MIN: ${{ inputs.timeout_min }}
+          LOG_LINES: ${{ inputs.log_lines }}
+          MAC_MINI_HOST: ${{ secrets.MAC_MINI_HOST }}
+          RERUN_SSH_PRIVATE_KEY: ${{ secrets.RERUN_SSH_PRIVATE_KEY }}
+          MAC_MINI_KNOWN_HOSTS: ${{ secrets.MAC_MINI_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ -n "$RERUN_SSH_PRIVATE_KEY" ]] || { echo "::error::secret RERUN_SSH_PRIVATE_KEY is not set"; exit 1; }
+          [[ -n "$MAC_MINI_KNOWN_HOSTS" ]] || { echo "::error::secret MAC_MINI_KNOWN_HOSTS is not set"; exit 1; }
+          [[ "$TIMEOUT_MIN" =~ ^[0-9]{1,3}$ ]] || { echo "::error::timeout_min must be a number"; exit 1; }
+          [[ "$LOG_LINES" =~ ^[0-9]{1,3}$ ]] || { echo "::error::log_lines must be a number"; exit 1; }
+          case "$TARGET" in
+            daily) jobs=transform,mart-transfer ;;
+            transform|mart-transfer) jobs="$TARGET" ;;
+            *) echo "::error::unknown target"; exit 1 ;;
+          esac
+
+          umask 077
+          printf '%s\n' "$RERUN_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/rerun_key"
+          printf '%s\n' "$MAC_MINI_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$RUNNER_TEMP/rerun_key"' EXIT
+
+          python3 ops/rerun/rerun_client.py --jobs "$jobs" \
+            --target "dwhrerun@$MAC_MINI_HOST" --key "$RUNNER_TEMP/rerun_key" \
+            --known-hosts "$RUNNER_TEMP/known_hosts" \
+            --timeout-min "$TIMEOUT_MIN" --log-lines "$LOG_LINES" \
+            --daily-window "03:30-06:15"
