@@ -1,0 +1,4 @@
+# /etc/ssh/authorized_keys/dwhrerun  (Mac Mini 側, root 所有 644)
+# GitHub Actions のランナーは毎回 tailnet に新しいノード(tag:ci)として入るので、IP は固定できない。
+# from= は tailnet のアドレス範囲(IPv4 / IPv6)に絞る。LAN やインターネットからはこの鍵を受け付けない。
+restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 AAAA...(GitHub Secrets の RERUN_SSH_PRIVATE_KEY と対の公開鍵) finance-dwh-rerun

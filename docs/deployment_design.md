@@ -50,12 +50,15 @@ Postgres 版にあった `PGDATA_DIR` / `POSTGRES_USER` / `POSTGRES_PASSWORD` /
 | `finance-dwh-ci.yml` | push(main) / PR | `mypy --strict` + `pytest` + `dbt compile` + コンパイル済みSQLのDuckDB構文チェック（`transform/validate/dbt_sql_syntax.py`、2026-12-16追加。DuckDB `ci` ターゲットは `:memory:`、DB 接続設定不要） |
 | `finance-dwh-build-push.yml` | push(main, paths: transform/dbt) | `finance-dwh-transform` の1イメージを ghcr.io へ push（postgres イメージは廃止） |
 | `finance-dwh-deploy.yml` | `workflow_dispatch`（手動） | Tailscale+SSH で `git pull` + `docker pull` + ローカルタグへ retag |
+| `finance-dwh-rerun.yml` | `workflow_dispatch`（手動、2026-12-21追加） | Tailscale+SSH（制限付きユーザー `dwhrerun`）で transform → mart-transfer を再実行。設計は `ops/rerun/README.md` |
 | `gitleaks.yml` | push(main)・pull_request | 秘密情報スキャン（main への push は merge commit のみで 0 commits scanned になるため、PR のコミットをスキャンする、2026-11-14） |
 
 ### Secrets（登録済み）
 
 `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET` / `SSH_PRIVATE_KEY` / `MAC_MINI_HOST` /
 `MAC_MINI_USER`。
+再実行用（2026-12-21追加、`finance-dwh-rerun.yml`）: `RERUN_SSH_PRIVATE_KEY`（`dwhrerun` 専用の鍵）/
+`MAC_MINI_KNOWN_HOSTS`（Mac Mini のホスト鍵1行）。
 
 ### イメージタグの retag
 
