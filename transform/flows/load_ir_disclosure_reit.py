@@ -33,6 +33,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pyarrow as pa
@@ -41,6 +42,7 @@ from prefect import get_run_logger, task
 import ir_disclosure_kessan_facts as kessan_facts_stage
 import ir_disclosure_reit_ixbrl as ixbrl_stage
 from flows.ir_kind import is_reit_ixbrl_url
+from flows.lake_ir_index import IrDocs, load_ir_docs
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
@@ -76,15 +78,19 @@ def parse_reit_fiscal_year_end(title: str) -> tuple[int, int] | None:
     return kessan_facts_stage.parse_fiscal_year_end(title)
 
 
-def _is_reit_ixbrl_json(path: Path) -> bool:
+def _is_reit_ixbrl_meta(meta: dict[str, Any]) -> bool:
     """REIT(投資法人)の決算短信メタデータか判定する。'ixbrl_url'のタクソノミが
-    REIT(`re`)のものがREIT(load_ir_disclosure_kessan._is_kessan_tanshin_jsonの判定と対になる、
+    REIT(`re`)のものがREIT(load_ir_disclosure_kessan._is_kessan_tanshin_metaの判定と対になる、
     詳細はそちら参照)。"""
+    return meta.get("disclosure_kind") == "kessan_tanshin" and is_reit_ixbrl_url(meta.get("ixbrl_url"))
+
+
+def _is_reit_ixbrl_json(path: Path) -> bool:
     try:
-        meta: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+        meta = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    return meta.get("disclosure_kind") == "kessan_tanshin" and is_reit_ixbrl_url(meta.get("ixbrl_url"))
+    return isinstance(meta, dict) and _is_reit_ixbrl_meta(meta)
 
 
 def _is_valid_part(path: Path) -> bool:
@@ -131,24 +137,11 @@ def resolve_period_end(html: str, title: str, file_date: str) -> str | None:
     return ixbrl_stage.parse_current_period_end(html) or compute_reit_period_end(title, file_date)
 
 
-def disk_dates(lake_root: Path) -> set[str]:
-    """レイクにir-disclosure-dlのREIT決算短信iXBRLメタデータJSONが存在する日。"""
-    base = lake_root / "ir-disclosure-dl" / "raw"
-    out: set[str] = set()
-    if not base.is_dir():
-        return out
-    for year in base.iterdir():
-        if not (year.is_dir() and year.name.isdigit() and len(year.name) == 4):
-            continue
-        for month in year.iterdir():
-            if not (month.is_dir() and month.name.isdigit()):
-                continue
-            for day in month.iterdir():
-                if not (day.is_dir() and day.name.isdigit()):
-                    continue
-                if any(_is_reit_ixbrl_json(p) for p in day.glob("*/*.json")):
-                    out.add(f"{year.name}-{month.name}-{day.name}")
-    return out
+def disk_dates(lake_root: Path, docs: IrDocs | None = None) -> set[str]:
+    """レイクにir-disclosure-dlのREIT決算短信iXBRLメタデータJSONが存在する日。
+    レイクの書類一覧はlake_ir_index.load_ir_docs(レイクの目録があれば目録)から得る。"""
+    docs = docs or load_ir_docs(lake_root)
+    return {d.date for d in docs.docs if _is_reit_ixbrl_meta(d.meta)}
 
 
 def landing_logged_dates(landing_root: Path) -> set[str]:
