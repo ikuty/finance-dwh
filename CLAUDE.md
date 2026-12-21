@@ -290,6 +290,9 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - 業績予想修正PDFの配当予想の取り込み（`load_ir_disclosure_forecast_revision.py`、2026-12-20、#165）は
   実装済み・未デプロイ。デプロイ後の最初の日次ジョブのバックログで過去分が入り、martに出るのは
   その次の日次ジョブから。測定の記録は`docs/forecast_revision_measurement/`。
+- 日次ジョブの再実行ワークフロー`finance-dwh-rerun.yml`（2026-12-21）: deployと同じTailscale+SSHで、
+  制限付きユーザー`dwhrerun`がtransform・mart-transferの開始・状態確認だけを行う（`ops/rerun/README.md`）。
+  Mac MiniとSecretsへの設置は未了。電源は扱わないので、止まっていればfinance-toolsの`power`で先にupする。
 - 決算短信は、レイク側が同じPDFを2つの日付に保存することがあり、cleansedでdocidごとに
   最初の1行に絞っている（2026-12-17）。レイク側（ir-disclosure-dl）の割り当ての修正は未対応。
 - mart層（7モデル、指標定義は`docs/mart_indicators.md`）:
