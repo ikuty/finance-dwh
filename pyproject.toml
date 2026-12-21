@@ -1,8 +1,9 @@
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["transform"]
+files = ["transform", "ops/rerun"]
+mypy_path = ["ops/rerun"]
 
 [tool.pytest.ini_options]
 testpaths = ["transform/tests"]
-pythonpath = ["transform/fdw", "transform"]
+pythonpath = ["transform/fdw", "transform", "ops/rerun"]

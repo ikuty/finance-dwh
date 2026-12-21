@@ -1,0 +1,3 @@
+# /etc/sudoers.d/dwh-rerun  (Mac Mini 側, visudo -cf で確認してから 440 で置く)
+# dwhrerun は root の dwh-rerun-helper だけを実行できる。引数は helper が jobs.conf と照らして確かめる。
+dwhrerun ALL=(root) NOPASSWD: /usr/local/bin/dwh-rerun-helper
