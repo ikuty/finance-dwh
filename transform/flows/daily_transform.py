@@ -49,6 +49,7 @@ from pathlib import Path
 
 from prefect import flow, get_run_logger, task
 
+from flows.lake_ir_index import enable_run_cache as enable_ir_docs_run_cache
 from flows.load_edinet import load_edinet_csv_facts_backlog, load_edinet_csv_facts_recent
 from flows.load_ir_disclosure_forecast_revision import (
     load_ir_disclosure_forecast_revision_backlog,
@@ -248,6 +249,8 @@ def notify_test_violations() -> None:
 def daily_transform() -> str:
     logger = get_run_logger()
     ensure_data_dirs()
+    # ir-disclosure-dlの書類一覧を、このフローの間は1回だけ読む(flows/lake_ir_index.py参照)
+    enable_ir_docs_run_cache()
 
     loaded = load_edinet_csv_facts_recent()
     logger.info(f"landing 取り込み(EDINET・直近分): {loaded['dates']} 日 / {loaded['rows']} 行")
