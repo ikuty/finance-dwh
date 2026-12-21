@@ -242,7 +242,7 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
 | 2026-12-09 | REITのマートを拡充（投資口分割の調整列、決算短信だけの期、営業収益・業績予想、元の提出日） | #171〜#180（#170） |
 | 2026-12-13〜16 | REITの日次バリュエーション`mart__jpx_edinet__reit_daily_valuation_indicators`を追加し、中間期の行の扱いを修正 | #191・#195（#107） |
 | 2026-12-20 | 業績予想修正PDFの配当予想を予想配当利回りに反映（`forecast_dividend_basis`を追加）。決算短信の年間配当の合計「－」が0円になる問題を修正 | #165 |
-| 2026-12-21 | ir-disclosure-dl（決算短信・業績予想修正・REIT）の取り込み済み判定を、レイクの目録（finance-lake側の書き込み記録）とlandingのdocidの控えで行う（`flows/lake_ir_index.py`）。メタデータJSONの全件走査（HDDで1回約21分）をやめる。詳細は`docs/raw_landing_design.md` | PR_NUMBER |
+| 2026-12-21 | ir-disclosure-dl（決算短信・業績予想修正・REIT）の取り込み済み判定を、レイクの目録（finance-lake側の書き込み記録）とlandingのdocidの控えで行う（`flows/lake_ir_index.py`）。メタデータJSONの全件走査（HDDで1回約21分）をやめる。詳細は`docs/raw_landing_design.md` | #209 |
 
 ## 依存
 
@@ -294,7 +294,7 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - 日次ジョブの再実行ワークフロー`finance-dwh-rerun.yml`（2026-12-21）: deployと同じTailscale+SSHで、
   制限付きユーザー`dwhrerun`がtransform・mart-transferの開始・状態確認だけを行う（`ops/rerun/README.md`）。
   Mac MiniとSecretsへの設置は未了。電源は扱わないので、止まっていればfinance-toolsの`power`で先にupする。
-- ir-disclosure-dlの取り込み済み判定の高速化（2026-12-21、PR_NUMBER）は未デプロイ。レイクの目録は
+- ir-disclosure-dlの取り込み済み判定の高速化（2026-12-21、#209）は未デプロイ。レイクの目録は
   finance-lake側のデプロイと`manifest.py rebuild`（Mac Mini上で1回、全件走査）が済むまで無く、その間は
   従来どおり全件走査で判定する（landingのdocidの控えだけ先に効く）。
 - 決算短信は、レイク側が同じPDFを2つの日付に保存することがあり、cleansedでdocidごとに
