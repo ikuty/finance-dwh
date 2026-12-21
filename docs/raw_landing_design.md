@@ -393,6 +393,35 @@ dbtの singular テスト（`assert_cleansed__jpx__daily_ohlc_deduplicated.sql` 
 VWAPが無いため
 形式Cにあった再計算チェックは適用しない。
 
+## ir-disclosure-dl（決算短信・業績予想修正・REIT）の取り込み済み判定（2026-12-21）
+
+3つの取り込み（`load_ir_disclosure_kessan.py`・`load_ir_disclosure_forecast_revision.py`・
+`load_ir_disclosure_reit.py`）は、どの日付を取り込むかを決めるために、レイクの書類一覧と
+landingに取り込み済みのdocidを突き合わせる（決算短信は#114から、日付単位ではなくdocid単位）。
+
+| | 2026-12-20まで | 2026-12-21から（`flows/lake_ir_index.py`） |
+|---|---|---|
+| レイクの書類一覧 | メタデータJSON（約4.5万件）を毎回すべて開く。決算短信は直近・バックログの判定でそれぞれ全件、業績予想修正・REITも別々に | レイクの目録（finance-lake ir-disclosure-dl の`manifest/raw-YYYY-MM.jsonl`）を順に読む。目録に無い日付ディレクトリだけ従来どおり走査して補う |
+| landingのdocid | 日付ごとに`part.parquet`を毎回読む | `landing/_docid_index/<table>.json`に控え、`part.parquet`のサイズ・更新時刻・inodeが変わった日だけ読み直す |
+| 判定1回の時間（決算短信） | 約21分（2026-12-21の日次変換の実測、HDD） | 数秒〜数十秒の見込み（推定。目録は約120ファイル・数十MBの連続読み、landingは控え1つ＋パーティション数ぶんの stat） |
+
+- **遅かった理由（推定）**: HDDで小さなファイルを1件ずつ開くシーク。決算短信のバックフィルの昇格
+  （2026-11）でJSONが増え、判定が10月の約30秒から約21分に伸びた。
+- **目録はレイク側の書き込み記録**: レイクの書き手（`run_daily.py`・`backfill_reit.py`・
+  `promote_staging.py`）が書類を書いた時点で1書類1行を追記する。行の`meta`はメタデータJSONの
+  中身そのままで、決算短信かREITか等の判定はこちらで行う（レイク層は解釈しない）。
+- **目録を信用する条件**: `manifest/_built.json`（レイク側`manifest.py rebuild`の完了印）が
+  あるときだけ。無い・読めないときは従来どおり全件走査する（遅いが正しい）。各taskのログに
+  「レイクの一覧: manifest / manifest+scan(N日) / scan」と判定にかかった秒数を出す。
+- **目録とレイクのずれ**: 目録に無い日付ディレクトリは毎回の走査で補う。既にある日付に目録を
+  通さず書類が足された場合（手作業の再取得など）はこちらでは気づけないため、レイク側の
+  `manifest.py verify`（全件走査、週1回や手動）で検出し`rebuild`で直す。
+- **フロー1回につきレイクを読むのは1回**: `daily_transform`は開始時に`enable_run_cache()`を呼び、
+  6回の判定（3種類×直近・バックログ）で同じ書類一覧を使い回す。目録がまだ無い間（全件走査）でも、
+  走査は1回で済む（従来は決算短信だけで直近・バックログに1回ずつ、約21分×2）。
+- **控え（`_docid_index`）**: 消しても次回に全パーティションを読み直して作り直すだけ（従来と同じ時間）。
+  読めないParquetは控えず、従来どおり「未取り込み」扱い。
+
 ## 既知の論点・残作業
 
 - **SIGPIPE**: `edinet_csv_fdw.py` は `LIMIT` 等で下流が早期にパイプを閉じたとき

@@ -23,6 +23,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 from prefect import get_run_logger, task
@@ -30,12 +31,12 @@ from prefect import get_run_logger, task
 import ir_disclosure_forecast_revision_facts as facts_stage
 import ir_disclosure_kessan_pdf as pdf_stage
 from flows.ir_kind import is_reit_ixbrl_url
+from flows.lake_ir_index import IrDocs, landing_docid_index, load_ir_docs
 from flows.load_ir_disclosure_kessan import (
     JST,
     _atomic_write_parquet,
     _day_dir,
     _is_valid_part,
-    landing_parquet_docids,
     recent_dates,
 )
 
@@ -51,15 +52,20 @@ FACTS_DIR = "ir_disclosure_forecast_revision_facts"
 _Logger = logging.Logger | logging.LoggerAdapter[logging.Logger]
 
 
+def _is_target_meta(meta: dict[str, Any]) -> bool:
+    """業績予想修正のメタデータか。REIT(投資法人)は対象外。"""
+    if meta.get("disclosure_kind") != "forecast_revision":
+        return False
+    return not (is_reit_ixbrl_url(meta.get("ixbrl_url")) or "投資法人" in (meta.get("company_name") or ""))
+
+
 def _read_target_meta(json_path: Path) -> dict[str, str] | None:
     """業績予想修正のメタデータJSONなら中身を返す。REIT(投資法人)は対象外。"""
     try:
-        meta: dict[str, str] = json.loads(json_path.read_text(encoding="utf-8"))
+        meta = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if meta.get("disclosure_kind") != "forecast_revision":
-        return None
-    if is_reit_ixbrl_url(meta.get("ixbrl_url")) or "投資法人" in (meta.get("company_name") or ""):
+    if not isinstance(meta, dict) or not _is_target_meta(meta):
         return None
     return meta
 
@@ -77,23 +83,24 @@ def _targets(lake_root: Path, date: str) -> list[tuple[Path, dict[str, str]]]:
     return out
 
 
-def lake_dates(lake_root: Path) -> set[str]:
-    base = lake_root / "ir-disclosure-dl" / "raw"
-    return {
-        "-".join(p.parts[-3:])
-        for p in base.glob("*/*/*")
-        if p.is_dir() and all(x.isdigit() for x in p.parts[-3:])
-    }
-
-
-def dates_to_load(lake_root: Path, landing_root: Path, dates: set[str]) -> list[str]:
-    """datesのうち、レイクの業績予想修正のdocidがlandingにそろっていない日。"""
-    out: list[str] = []
-    for date in sorted(dates & lake_dates(lake_root)):
-        lake = {pdf.stem for pdf, _ in _targets(lake_root, date)}
-        if lake and not lake <= landing_parquet_docids(landing_root / FACTS_DIR, date):
-            out.append(date)
+def lake_docids_by_date(lake_root: Path, docs: IrDocs | None = None) -> dict[str, set[str]]:
+    """レイクの業績予想修正(PDFがあるもの。load_oneが取り込む対象と同じ)のdocidを日付ごとに返す。"""
+    docs = docs or load_ir_docs(lake_root)
+    out: dict[str, set[str]] = {}
+    for d in docs.docs:
+        if d.has_pdf and _is_target_meta(d.meta):
+            out.setdefault(d.date, set()).add(d.docid)
     return out
+
+
+def dates_to_load(lake_root: Path, landing_root: Path, dates: set[str], docs: IrDocs | None = None) -> list[str]:
+    """datesのうち、レイクの業績予想修正のdocidがlandingにそろっていない日。
+
+    レイクの書類一覧はlake_ir_index.load_ir_docs(レイクの目録があれば目録)、landingのdocidは
+    lake_ir_index.landing_docid_index から得る(メタデータJSONを毎回全件開かない)。"""
+    lake = lake_docids_by_date(lake_root, docs)
+    landed = landing_docid_index(landing_root / FACTS_DIR)
+    return sorted(d for d in dates if d in lake and not lake[d] <= landed.get(d, frozenset()))
 
 
 def _write(landing_root: Path, date: str, texts: dict[str, str], rows: list[facts_stage.RevisionRow]) -> None:
@@ -163,8 +170,13 @@ def load_ir_disclosure_forecast_revision_recent() -> dict[str, int]:
     logger = get_run_logger()
     lake_root, landing_root = Path(LAKE_ROOT), Path(LANDING_ROOT)
     today = datetime.datetime.now(JST).date()
-    dates = dates_to_load(lake_root, landing_root, recent_dates(today, LOOKBACK_DAYS))
-    logger.info(f"ir_disclosure_forecast_revision 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日")
+    started = time.monotonic()
+    docs = load_ir_docs(lake_root)
+    dates = dates_to_load(lake_root, landing_root, recent_dates(today, LOOKBACK_DAYS), docs)
+    logger.info(
+        f"ir_disclosure_forecast_revision 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 "
+        f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
+    )
     result = _load_dates(dates, lake_root, landing_root, logger)
     ensure_landing_exists(landing_root, today.isoformat())
     return result
@@ -176,7 +188,12 @@ def load_ir_disclosure_forecast_revision_backlog() -> dict[str, int]:
     logger = get_run_logger()
     lake_root, landing_root = Path(LAKE_ROOT), Path(LANDING_ROOT)
     today = datetime.datetime.now(JST).date()
-    older = lake_dates(lake_root) - recent_dates(today, LOOKBACK_DAYS)
-    dates = dates_to_load(lake_root, landing_root, older)[::-1]
-    logger.info(f"ir_disclosure_forecast_revision 取り込み対象(バックログ): {len(dates)} 日")
+    started = time.monotonic()
+    docs = load_ir_docs(lake_root)
+    older = {d.date for d in docs.docs} - recent_dates(today, LOOKBACK_DAYS)
+    dates = dates_to_load(lake_root, landing_root, older, docs)[::-1]
+    logger.info(
+        f"ir_disclosure_forecast_revision 取り込み対象(バックログ): {len(dates)} 日 "
+        f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
+    )
     return _load_dates(dates, lake_root, landing_root, logger, BACKLOG_TIME_BUDGET_SECONDS)
