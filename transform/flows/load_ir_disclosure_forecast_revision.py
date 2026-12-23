@@ -130,7 +130,11 @@ def load_one(lake_root: Path, landing_root: Path, date: str, logger: _Logger) ->
             logger.warning(f"  {docid}: PDFを読めませんでした({e})")
             text = ""
         texts[docid] = text
-        rows.append(facts_stage.run(text, docid, meta))
+        try:
+            rows.append(facts_stage.run(text, docid, meta, file_date=date))
+        except Exception as e:  # noqa: BLE001  読み取りの不具合1件で日次の変換全体を止めない
+            logger.warning(f"  {docid}: 配当予想を読めませんでした({type(e).__name__}: {e})")
+            rows.append(facts_stage.unreadable_row(docid, meta, f"読み取りで例外({type(e).__name__})"))
     _write(landing_root, date, texts, rows)
     return len(rows)
 
