@@ -9,6 +9,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
+import ir_disclosure_forecast_revision_facts as facts
 import ir_disclosure_kessan_pdf
 from flows import load_ir_disclosure_forecast_revision as m
 
@@ -64,6 +65,39 @@ def test_broken_pdf_does_not_stop_the_day(tmp_path: Path, monkeypatch: pytest.Mo
     put(tmp_path / "lake", "2026-11-10", "a")
     assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 1
     assert read(tmp_path / "landing", "2026-11-10")[0]["status"] == "unknown"
+
+
+def test_backfilled_document_without_tdnet_fields_uses_jpx_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # backfill_tanshin.py --kind forecast_revision の書類は tdnet_* を持たない(2026-12-23に変換が止まった形)
+    table = "2027年3月期\n第2四半期末 期末 合計\n今回修正予想 10.00 12.00 22.00\n配当" + "。" * 100
+    monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda _: table)
+    put(tmp_path / "lake", "2026-11-10", "a", tdnet_event_date=None, tdnet_kj_time=None,
+        jpx_disclosure_date="2026/11/10")
+    assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 1
+    [row] = read(tmp_path / "landing", "2026-11-10")
+    assert (row["status"], row["dividend_forecast_annual"], row["disclosed_date"]) == ("ok", "22.00", "2026-11-10")
+
+
+def test_exception_in_one_document_does_not_stop_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda _: "text")
+    real_run = facts.run
+
+    def flaky(text: str, docid: str, meta: dict[str, str], file_date: str | None = None) -> facts.RevisionRow:
+        if docid == "bad":
+            raise ValueError("boom")
+        return real_run(text, docid, meta, file_date)
+
+    monkeypatch.setattr(facts, "run", flaky)
+    put(tmp_path / "lake", "2026-11-10", "bad")
+    put(tmp_path / "lake", "2026-11-10", "good")
+    assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 2
+    rows = {r["docid"]: r for r in read(tmp_path / "landing", "2026-11-10")}
+    assert rows["bad"]["status"] == "unknown" and "ValueError" in (rows["bad"]["reason"] or "")
+    assert not (rows["good"]["reason"] or "").startswith("読み取りで例外")
 
 
 def test_empty_partition_only_when_nothing_is_loaded(tmp_path: Path) -> None:
