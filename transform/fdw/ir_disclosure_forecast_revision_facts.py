@@ -64,6 +64,15 @@ _TOKEN_RE = re.compile(r"未\s*定|\d[\d,]*(?:\.\d+)?|[" + re.escape(_DASHES) + 
 _NOTE_LINE_RE = re.compile(r"^[(\[]?(?:注|※|\*)")
 # 普通配当・記念配当の内訳の行。括弧が無くても合計の行と取り違えない。
 _BREAKDOWN_RE = re.compile(r"普通配当|記念配当|特別配当|内訳")
+# 見出し語の行に書かれた内訳の値(「今回予想 (普通配当)30円00銭」「今回修正予想 普通配当 89.00」)。
+# 合計の行と取り違えないよう、値ごと除く(2026-12-24、4623・5929)。
+_BREAKDOWN_VALUE_RE = re.compile(
+    r"(?:普通配当|記念配当|特別配当)\s*\)?\s*\d[\d,]*(?:\.\d+)?(?:\s*円(?:\s*\d{1,2}\s*銭)?)?"
+)
+# 内訳の行の下に括弧で書かれた合計(「(計 96.00)」)。括弧書きとして消さず、値として残す(5929)。
+_PAREN_TOTAL_RE = re.compile(r"\(\s*(?:合\s*)?計\s*(\d[\d,]*(?:\.\d+)?(?:\s*円(?:\s*\d{1,2}\s*銭)?)?)\s*\)")
+# 「2027年3月期予想」の行の次にある「(修正前)」「(修正後)」だけの行。上の行の見出しになる(9663)。
+_PAREN_LABEL_RE = re.compile(r"^\((修正前|修正後|前回予想|今回予想|前回|今回)\)")
 _PERIOD_RE = re.compile(r"(?:(令和)(\d{1,2})|(20\d\d))年(\d{1,2})月期")
 
 _MIN_TEXT_LENGTH = 100
@@ -102,6 +111,8 @@ def _tokenize(line: str) -> list[str]:
     """表の1行から、値(数値・「-」・「未定」)の列を取り出す。日付・括弧書き(内訳、注記、
     株式分割前換算)・単位は除く。「45円00銭」は「45.00」にそろえる。"""
     s = _DATE_RE.sub(" ", line)
+    s = _BREAKDOWN_VALUE_RE.sub(" ", s)
+    s = _PAREN_TOTAL_RE.sub(lambda m: f" {m.group(1)} ", s)
     for _ in range(2):  # 入れ子の括弧
         s = _PAREN_RE.sub(" ", s)
     # 次の行まで続く括弧の片割れ(「… 30.00円) 30.00円)」は内訳の行の続き)。
@@ -278,9 +289,23 @@ def _read_table(lines: list[str], header: int, n_columns: int) -> _Table | None:
             break
         if "。" in compact or re.search(r"踏まえ|ます$", compact):
             break
+        tokens = _tokenize(raw)
+        if (
+            kind in ("previous", "current")
+            and _PAREN_LABEL_RE.match(compact)
+            and not tokens
+            and rows
+            and rows[-1].kind in ("restated", None)
+            and kind not in seen
+        ):
+            # 「2027年3月期予想 0.00 60.00 60.00 / (修正前)」: 見出しは次の行の括弧の中にある
+            seen.discard("restated")
+            rows[-1].kind = kind
+            seen.add(kind)
+            end = j
+            continue
         if kind is not None and kind in seen:
             break
-        tokens = _tokenize(raw)
         if kind is None:
             # 単位・日付・内訳だけの行や、値以外の語がある行は読み飛ばす。
             rest = re.sub(
