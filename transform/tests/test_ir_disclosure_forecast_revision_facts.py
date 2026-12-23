@@ -126,3 +126,29 @@ def test_run_copies_metadata() -> None:
     })
     assert (row.docid, row.sec_code, row.disclosed_date, row.status) == ("doc1", "13010", "2026-11-10", "no_dividend")
     assert row.dividend_forecast_annual is None
+
+
+@pytest.mark.parametrize(
+    ("meta", "file_date", "expected"),
+    [
+        ({"tdnet_event_date": "2026-11-10", "jpx_disclosure_date": "2026/11/11"}, "2026-11-12", "2026-11-10"),
+        ({"tdnet_event_date": None, "jpx_disclosure_date": "2026/11/11"}, "2026-11-12", "2026-11-11"),
+        ({}, "2026-11-12", "2026-11-12"),
+        ({"tdnet_event_date": ""}, None, ""),
+    ],
+)
+def test_disclosed_date_falls_back_to_jpx_date_then_directory(
+    meta: dict[str, str], file_date: str | None, expected: str
+) -> None:
+    assert m.disclosed_date_of(meta, file_date) == expected
+
+
+def test_empty_disclosed_date_gives_unknown_instead_of_error() -> None:
+    # 2026-12-23: 開示日が空で int('') の ValueError になり、日次の変換が止まった
+    assert m.resolve_forecast_period(TITLE, "", "", "") == (None, "開示日が分からない")
+    status, reason, period, value = parse("""
+第2四半期末 期 末 合 計
+今 回 修 正 予 想 － 47 円00 銭 92 円00 銭
+当 期 実 績 45 円00 銭
+""", disclosed="")
+    assert (status, reason, period, value) == ("unknown", "開示日が分からない", None, None)
