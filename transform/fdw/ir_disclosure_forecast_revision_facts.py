@@ -337,7 +337,10 @@ def resolve_forecast_period(
     """修正した予想の対象期(決算期末の年, 月)と、分からないときの理由を返す。
 
     手がかりは、表の「前期実績(2026年3月期)」の翌年・「当期(2027年3月期)」、題名、本文の順。
-    開示日の3か月前〜12か月後に期末がある期だけを認め、表と題名が食い違うときは採らない。"""
+    開示日の3か月前〜12か月後に期末がある期だけを認め、表と題名が食い違うときは採らない。
+    開示日が YYYY-MM-DD の形で無ければ(空など)、対象期を決めない。"""
+    if not _ISO_DATE_RE.fullmatch(disclosed):
+        return None, "開示日が分からない"
     base = int(disclosed[:4]) * 12 + int(disclosed[5:7])
 
     def in_window(p: tuple[int, int]) -> bool:
@@ -419,11 +422,46 @@ def parse(text: str, title: str, disclosed: str) -> tuple[str, str | None, str |
     return "ok", None, period_end, f"{table.value:.2f}"
 
 
-def run(text: str, docid: str, meta: dict[str, str]) -> RevisionRow:
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def disclosed_date_of(meta: dict[str, str], file_date: str | None = None) -> str:
+    """開示日(YYYY-MM-DD)。日次の取得はTDnetの開示日(tdnet_event_date)を持つが、
+    backfill_tanshin.py(--kind forecast_revision)で取り直した書類はTDnet由来の項目を持たず、
+    JPXの開示日(jpx_disclosure_date、YYYY/MM/DD)だけを持つ。どちらも無ければレイクの日付
+    ディレクトリ(file_date)を使う。どれも形が合わなければ空文字。
+
+    2026-12-23の日次変換は、取り直した書類のtdnet_event_dateが無く、開示日が空のまま対象期の
+    判定でValueErrorになって止まった。"""
+    for value in (meta.get("tdnet_event_date"), meta.get("jpx_disclosure_date"), file_date):
+        candidate = (value or "").strip().replace("/", "-")
+        if _ISO_DATE_RE.fullmatch(candidate):
+            return candidate
+    return ""
+
+
+def run(text: str, docid: str, meta: dict[str, str], file_date: str | None = None) -> RevisionRow:
     """テキストとir-disclosure-dlのメタデータJSONから1行を組み立てる。"""
     title = meta.get("jpx_title") or meta.get("tdnet_title") or ""
-    disclosed = meta.get("tdnet_event_date") or ""
+    disclosed = disclosed_date_of(meta, file_date)
     status, reason, period_end, value = parse(text, title, disclosed)
+    return RevisionRow(
+        docid=docid,
+        edinet_code=meta.get("edinet_code"),
+        sec_code=meta.get("sec_code"),
+        company_name=meta.get("company_name"),
+        disclosed_date=disclosed or None,
+        disclosed_time=meta.get("tdnet_kj_time"),
+        title=title,
+        status=status,
+        reason=reason,
+        forecast_period_end=period_end,
+        dividend_forecast_annual=value,
+    )
+
+
+def unreadable_row(docid: str, meta: dict[str, str], reason: str) -> RevisionRow:
+    """読み取り中に例外が出た書類の行(状態'unknown'、値なし)。"""
     return RevisionRow(
         docid=docid,
         edinet_code=meta.get("edinet_code"),
@@ -431,9 +469,9 @@ def run(text: str, docid: str, meta: dict[str, str]) -> RevisionRow:
         company_name=meta.get("company_name"),
         disclosed_date=meta.get("tdnet_event_date"),
         disclosed_time=meta.get("tdnet_kj_time"),
-        title=title,
-        status=status,
+        title=meta.get("jpx_title") or meta.get("tdnet_title") or "",
+        status="unknown",
         reason=reason,
-        forecast_period_end=period_end,
-        dividend_forecast_annual=value,
+        forecast_period_end=None,
+        dividend_forecast_annual=None,
     )
