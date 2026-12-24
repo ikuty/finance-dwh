@@ -243,6 +243,7 @@ GitHub上のdefault branchは`main`のまま変更していない。PRのbaseは
 | 2026-12-13〜16 | REITの日次バリュエーション`mart__jpx_edinet__reit_daily_valuation_indicators`を追加し、中間期の行の扱いを修正 | #191・#195（#107） |
 | 2026-12-20 | 業績予想修正PDFの配当予想を予想配当利回りに反映（`forecast_dividend_basis`を追加）。決算短信の年間配当の合計「－」が0円になる問題を修正 | #165 |
 | 2026-12-21 | ir-disclosure-dl（決算短信・業績予想修正・REIT）の取り込み済み判定を、レイクの目録（finance-lake側の書き込み記録）とlandingのdocidの控えで行う（`flows/lake_ir_index.py`）。メタデータJSONの全件走査（HDDで1回約21分）をやめる。詳細は`docs/raw_landing_design.md` | #209 |
+| 2026-12-24 | 業績予想修正PDFで、内訳（普通配当・記念配当）つきの表の合計を読み違える問題を修正。取り込み済みの書類を保存済みのテキストから読み直す`flows/reextract_ir_disclosure_forecast_revision_facts.py`を追加 | #165 |
 
 ## 依存
 
@@ -288,9 +289,8 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
 - DuckDB/Parquet化・JPX形式B/C・mufg-corporate-actions・REIT・ETF・J-Quants・決算短信の
   取り込みまで実装し、本番デプロイ済み。cleansed層は`cleansed__edinet__facts`のみ
   incremental、他は全量rebuild。
-- 業績予想修正PDFの配当予想の取り込み（`load_ir_disclosure_forecast_revision.py`、2026-12-20、#165）は
-  実装済み・未デプロイ。デプロイ後の最初の日次ジョブのバックログで過去分が入り、martに出るのは
-  その次の日次ジョブから。測定の記録は`docs/forecast_revision_measurement/`。
+- 業績予想修正PDFの配当予想は、2026-12-20から取り込み、本番に反映済み（#203、過去分は12/23に取り込み）。
+  読み取り精度の測定は`docs/forecast_revision_measurement/`。
 - 日次ジョブの再実行ワークフロー`finance-dwh-rerun.yml`（2026-12-21）: deployと同じTailscale+SSHで、
   制限付きユーザー`dwhrerun`がtransform・mart-transferの開始・状態確認だけを行う（`ops/rerun/README.md`）。
   Mac MiniとSecretsへの設置は未了。電源は扱わないので、止まっていればfinance-toolsの`power`で先にupする。
@@ -317,12 +317,12 @@ generate は dbt build 完了後のカタログ情報が必要で、mart の配�
   手動バッチ実行）。jpx のファイル目録（raw層）・形式A・セクション1以外の取引種別。
   CIでのdbtのSQLの列名・テーブル名の検証（構文は2026-12-16からCIで検証、上記「Claude の作業ルール」参照）。
 
-## 次にやること（2026-12-20 時点）
+## 次にやること（2026-12-24 時点）
 
 | 項目 | 内容 | ユーザーのOK |
 |---|---|---|
-| 修正の取り込みの確認 | デプロイ後2回目の日次ジョブの後、PR本文の「本番データで確かめること」を行う | 不要 |
+| 業績予想修正の読み直し | 内訳つきの表の修正（2026-12-24）を取り込み済みの書類に効かせる。`flows.reextract_ir_disclosure_forecast_revision_facts`を`--dry-run`で確かめてから実行（変わるのは4件の見込み） | 要（landingの書き換え） |
 | 決算短信のlandingの再抽出 | 配当性向の列がある会社（加賀電子等）・7列の表（9628・2301）は、過去分を再抽出しないと直らない。合計「－」の0円はcleansedで直るため再抽出は不要 | 要（`--force`） |
-| 読めない修正 | `unknown`の30件（2026-08-24〜12-18）。行をまたぐ内訳、PDFに文字が無いもの等 | 不要 |
+| 読めない修正 | `unknown`の85件（2026-08-24〜12-23）。期中の分割で合計が「－」37件、表が見つからない14件、対象期が分からない12件、PDFに文字が無い9件等 | 不要 |
 | 効力発生前の分割を織り込んだ予想 | 注記から見分ける方法を検討（内外テック等） | 不要 |
 | 終わった期の予想の持ち越し | `forecast_dividend_period_end`が過去の行をNULLにするか決める（2026-12-18で51銘柄） | 方針の判断が要る |
