@@ -12,6 +12,7 @@ from pathlib import Path
 import duckdb
 
 from flows import load_mufg_corporate_actions as m
+from flows.lake_store import FsLake
 
 _SPLIT_HTML = """<html><body><main><table>
 <tr><th>割当日</th><th>銘柄コード</th><th>銘柄名</th><th>割当比率</th>
@@ -57,11 +58,11 @@ def test_disk_dates_requires_all_three_pages(tmp_path: Path) -> None:
     make_day(tmp_path, "2026-09-14")
     make_day(tmp_path, "2026-09-21", missing="gensi")  # 1ファイル欠けているので対象外
 
-    assert m.disk_dates(tmp_path) == {"2026-09-14"}
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-09-14"}
 
 
 def test_disk_dates_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 def test_landing_logged_dates_requires_splits_part_parquet(tmp_path: Path) -> None:
@@ -94,7 +95,7 @@ def test_dates_to_load_excludes_already_loaded(tmp_path: Path) -> None:
     done_dir.mkdir(parents=True)
     (done_dir / "part.parquet").write_bytes(b"x")
 
-    assert m.dates_to_load(lake, landing) == ["2026-09-21"]
+    assert m.dates_to_load(FsLake(lake), landing) == ["2026-09-21"]
 
 
 # --- load_one_date ----------------------------------------------------------------
@@ -105,7 +106,7 @@ def test_load_one_date_writes_three_landing_tables(tmp_path: Path) -> None:
     landing = tmp_path / "landing"
     make_day(lake, "2026-09-14")
 
-    counts = m.load_one_date(lake, landing, "2026-09-14")
+    counts = m.load_one_date(FsLake(lake), landing, "2026-09-14")
 
     assert counts == {
         "mufg_stock_splits": 1,

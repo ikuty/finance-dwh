@@ -19,6 +19,7 @@ import pytest
 
 import jpx_stq_pdf
 from flows import load_jpx_stq as m
+from flows.lake_store import FsLake
 
 
 def day_pdf_path(lake: Path, date: str) -> Path:
@@ -61,11 +62,11 @@ def test_disk_dates_requires_stq_pdf(tmp_path: Path) -> None:
     # ディレクトリだけあって stq.pdf が無い日(休日等)は対象外
     (tmp_path / "jpx-daily-pdf-dl" / "raw" / "detailed-daily" / "2026" / "09" / "02").mkdir(parents=True)
 
-    assert m.disk_dates(tmp_path) == {"2026-09-01"}
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-09-01"}
 
 
 def test_disk_dates_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 def test_landing_logged_dates_requires_facts_part_parquet(tmp_path: Path) -> None:
@@ -99,7 +100,7 @@ def test_dates_to_load_unions_backfill_and_lookback(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     assert got == ["2026-09-07", "2026-09-08", "2026-09-10"]
 
@@ -114,7 +115,7 @@ def test_recent_dates_to_load_excludes_backlog(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.recent_dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.recent_dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     # 2024-01-05はlookback窓の外(バックログ)なので含まない
     assert got == ["2026-09-08", "2026-09-10"]
@@ -130,7 +131,7 @@ def test_backlog_dates_to_load_excludes_recent_window(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.backlog_dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.backlog_dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     # 2026-09-08/10はlookback窓の内側(保証枠)なので含まない
     assert got == ["2024-01-05"]
@@ -148,9 +149,9 @@ def test_recent_and_backlog_dates_to_load_partition_dates_to_load(tmp_path: Path
         (done_dir / "part.parquet").write_bytes(b"x")
 
     today = datetime.date(2026, 9, 10)
-    whole = m.dates_to_load(lake, landing, today, lookback=3)
-    recent = m.recent_dates_to_load(lake, landing, today, lookback=3)
-    backlog = m.backlog_dates_to_load(lake, landing, today, lookback=3)
+    whole = m.dates_to_load(FsLake(lake), landing, today, lookback=3)
+    recent = m.recent_dates_to_load(FsLake(lake), landing, today, lookback=3)
+    backlog = m.backlog_dates_to_load(FsLake(lake), landing, today, lookback=3)
 
     assert sorted(recent + backlog) == whole
     assert set(recent).isdisjoint(backlog)
@@ -173,7 +174,7 @@ def test_load_one_writes_words_and_facts_with_loaded_at(
 
     monkeypatch.setattr(jpx_stq_pdf, "iter_words", fake_iter_words)
 
-    n = m.load_one(lake, landing, "2026-09-10")
+    n = m.load_one(FsLake(lake), landing, "2026-09-10")
 
     assert n == 1
     words_out = landing / "jpx_stq_words" / "file_date=2026-09-10" / "part.parquet"
@@ -210,7 +211,7 @@ def test_load_one_empty_pdf_produces_zero_row_facts_parquet(
 
     monkeypatch.setattr(jpx_stq_pdf, "iter_words", fake_iter_words)
 
-    n = m.load_one(lake, landing, "2026-09-11")
+    n = m.load_one(FsLake(lake), landing, "2026-09-11")
 
     assert n == 0
     facts_out = landing / "jpx_stq_facts" / "file_date=2026-09-11" / "part.parquet"
