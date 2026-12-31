@@ -50,6 +50,8 @@ from prefect import get_run_logger, task
 
 import edinet_csv_fdw
 
+from flows.lake_store import Lake, day_dirs, open_lake
+
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
 LOOKBACK_DAYS = int(os.environ.get("LANDING_LOOKBACK_DAYS", "7"))
@@ -73,22 +75,9 @@ class _ColumnCollector:
         return None
 
 
-def disk_dates(lake_root: Path) -> set[str]:
-    """レイクに日付ディレクトリ raw/{yyyy}/{mm}/{dd} が存在する日（中身は見ない）。"""
-    base = lake_root / "edinet-dl" / "raw"
-    out: set[str] = set()
-    if not base.is_dir():
-        return out
-    for year in base.iterdir():
-        if not (year.is_dir() and year.name.isdigit() and len(year.name) == 4):
-            continue
-        for month in year.iterdir():
-            if not (month.is_dir() and month.name.isdigit()):
-                continue
-            for day in month.iterdir():
-                if day.is_dir() and day.name.isdigit():
-                    out.add(f"{year.name}-{month.name}-{day.name}")
-    return out
+def disk_dates(lake: Lake) -> set[str]:
+    """レイクに {yyyy}/{mm}/{dd}/ の下の書類がある日（中身は見ない）。"""
+    return {date for date, _ in day_dirs(lake, edinet_csv_fdw.BUCKET)}
 
 
 def _is_valid_part(path: Path) -> bool:
@@ -114,37 +103,37 @@ def recent_dates(today: datetime.date, days: int) -> set[str]:
     return {(today - datetime.timedelta(days=i)).isoformat() for i in range(days + 1)}
 
 
-def dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """保証枠・バックログを合わせた全対象日(参考・テスト用)。実際のフローは
     recent_dates_to_load / backlog_dates_to_load を別タスクとして使う。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) | (on_disk & recent_dates(today, lookback)))
 
 
-def recent_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def recent_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """保証枠: 直近lookback日のうち、レイクにはあるがlandingにまだ無い日。
     サイズは常にlookback+1日以下で、dbt buildより前に必ず完了させたい。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) & recent_dates(today, lookback))
 
 
-def backlog_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def backlog_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """バックログ: 直近lookback日より前で、レイクにはあるがlandingにまだ無い日。
     件数は不定・大きくなりうるため、dbt build/レポート/Slack通知より後に処理する。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) - recent_dates(today, lookback))
 
 
-def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
+def load_one(lake: Lake, landing_root: Path, date: str) -> int:
     """1 日ぶんを Parquet として書き出す（一時ファイル→rename でアトミックに置換）。
 
     戻り値は書き出した行数。
     """
     collector = _ColumnCollector(len(COLUMNS))
-    skipped = edinet_csv_fdw.run(lake_root, collector, date)
+    skipped = edinet_csv_fdw.run(lake, collector, date)
     if skipped:
         print(f"warning: {date}: {skipped} 個の CSV を読み飛ばした", file=sys.stderr)
 
@@ -180,10 +169,10 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
 _Logger = logging.Logger | logging.LoggerAdapter[logging.Logger]
 
 
-def _load_dates(dates: list[str], lake_root: Path, landing_root: Path, logger: _Logger) -> dict[str, int]:
+def _load_dates(dates: list[str], lake: Lake, landing_root: Path, logger: _Logger) -> dict[str, int]:
     total = 0
     for date in dates:
-        rows = load_one(lake_root, landing_root, date)
+        rows = load_one(lake, landing_root, date)
         total += rows
         logger.info(f"  {date}: {rows} 行")
     return {"dates": len(dates), "rows": total}
@@ -195,13 +184,13 @@ def load_edinet_csv_facts_recent() -> dict[str, int]:
     サイズが小さく抑えられているため、dbt buildより前に必ず実行する
     (daily_transform.py参照)。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = recent_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"landing 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = recent_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"landing 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)
 
 
 @task
@@ -210,10 +199,10 @@ def load_edinet_csv_facts_backlog() -> dict[str, int]:
     最新化する。件数が不定・大きくなりうるため、dbt build/レポート/Slack通知より
     後に実行する(daily_transform.py参照)。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = backlog_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"landing 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = backlog_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"landing 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)

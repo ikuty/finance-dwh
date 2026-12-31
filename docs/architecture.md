@@ -21,6 +21,17 @@ git 履歴（`afc45c7`〜`5ea9b52`）に残る。
   Python でパースしてから）。書き込みは一切しない（ro マウントで物理的に保証）。
 - レイクの取得ジョブと DWH の変換ジョブは、別リポジトリ・別コンテナ・別スケジュール。
 
+### 読み先の切り替え（レイク移行、#218）
+
+`compose/.env` の `LAKE_BACKEND` で読み先を切り替える。
+
+| 値 | 読み先 |
+|---|---|
+| `fs`（既定） | 上の read-only bind mount |
+| `s3` | レイク専用サーバー（ikutylake）の RustFS。原本の一覧は、バケット `lake-runs` の実行記録から毎回作る（`flows/lake_store.py`）。dbt が直接読む原本だけは `/data/lake_mirror` に写し、モデルは変えずに読む（`flows/lake_mirror.py`） |
+
+`s3` には、ikutylake の当日の取り込みが終わるのを待つ処理がまだ無い。戻すときは `.env` を `fs` にする。
+
 ## 層
 
 | 層 | 実体 | 現状 |

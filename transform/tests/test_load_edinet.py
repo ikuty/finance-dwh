@@ -13,6 +13,7 @@ import duckdb
 import pytest
 
 from flows import load_edinet as m
+from flows.lake_store import FsLake
 
 
 # --- フィクスチャ生成ヘルパー（postgres/fdw/tests の edinet_csv_fdw 版と同型） -----------
@@ -71,11 +72,11 @@ def test_disk_dates_lists_only_date_dirs(tmp_path: Path) -> None:
     (tmp_path / "edinet-dl" / "raw" / "response" / "2026" / "09" / "01").mkdir(parents=True)
     (tmp_path / "edinet-dl" / "raw" / "2026" / "09" / "notaday").mkdir(parents=True)
 
-    assert m.disk_dates(tmp_path) == {"2026-09-01", "2026-09-02", "2025-06-10"}
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-09-01", "2026-09-02", "2025-06-10"}
 
 
 def test_disk_dates_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 def test_recent_dates_is_inclusive_window() -> None:
@@ -125,7 +126,7 @@ def test_dates_to_load_unions_backfill_and_lookback(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     # backfill 未取り込み: 2026-09-08, 2026-09-10
     # lookback(09-07..09-10) ∩ disk: 09-07, 09-08, 09-10 → 09-07 も再取り込み対象
@@ -142,7 +143,7 @@ def test_recent_dates_to_load_excludes_backlog(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.recent_dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.recent_dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     # 2024-01-05はlookback窓の外(バックログ)なので含まない
     assert got == ["2026-09-08", "2026-09-10"]
@@ -158,7 +159,7 @@ def test_backlog_dates_to_load_excludes_recent_window(tmp_path: Path) -> None:
         done_dir.mkdir(parents=True)
         (done_dir / "part.parquet").write_bytes(b"x")
 
-    got = m.backlog_dates_to_load(lake, landing, datetime.date(2026, 9, 10), lookback=3)
+    got = m.backlog_dates_to_load(FsLake(lake), landing, datetime.date(2026, 9, 10), lookback=3)
 
     # 2026-09-08/10はlookback窓の内側(保証枠)なので含まない
     assert got == ["2024-01-05"]
@@ -176,9 +177,9 @@ def test_recent_and_backlog_dates_to_load_partition_dates_to_load(tmp_path: Path
         (done_dir / "part.parquet").write_bytes(b"x")
 
     today = datetime.date(2026, 9, 10)
-    whole = m.dates_to_load(lake, landing, today, lookback=3)
-    recent = m.recent_dates_to_load(lake, landing, today, lookback=3)
-    backlog = m.backlog_dates_to_load(lake, landing, today, lookback=3)
+    whole = m.dates_to_load(FsLake(lake), landing, today, lookback=3)
+    recent = m.recent_dates_to_load(FsLake(lake), landing, today, lookback=3)
+    backlog = m.backlog_dates_to_load(FsLake(lake), landing, today, lookback=3)
 
     assert sorted(recent + backlog) == whole
     assert set(recent).isdisjoint(backlog)
@@ -203,7 +204,7 @@ def test_load_one_writes_parquet_with_all_rows_and_long_value(tmp_path: Path) ->
         [["e3", "n3", "c3", "y3", "個別", "期間", "JPY", "円", "3000"]],
     )
 
-    n = m.load_one(lake, landing, "2026-09-10")
+    n = m.load_one(FsLake(lake), landing, "2026-09-10")
 
     assert n == 3
     out = landing / "edinet_csv_facts" / "file_date=2026-09-10" / "part.parquet"
@@ -223,7 +224,7 @@ def test_load_one_empty_date_produces_zero_row_parquet(tmp_path: Path) -> None:
     landing = tmp_path / "landing"
     make_day_dir(lake, "2026-09-11")  # ディレクトリはあるが csv.gz なし（休日等）
 
-    n = m.load_one(lake, landing, "2026-09-11")
+    n = m.load_one(FsLake(lake), landing, "2026-09-11")
 
     assert n == 0
     out = landing / "edinet_csv_facts" / "file_date=2026-09-11" / "part.parquet"
@@ -244,7 +245,7 @@ def test_load_one_skips_corrupt_gz_without_aborting(tmp_path: Path, capsys: pyte
     bad.parent.mkdir(parents=True, exist_ok=True)
     bad.write_bytes(b"not gzip")
 
-    n = m.load_one(lake, landing, "2026-09-10")
+    n = m.load_one(FsLake(lake), landing, "2026-09-10")
 
     assert n == 1
     assert "読み飛ばした" in capsys.readouterr().err

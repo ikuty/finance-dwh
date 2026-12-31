@@ -30,8 +30,11 @@ from prefect import get_run_logger, task
 
 import mufg_corporate_actions as mca
 
+from flows.lake_store import Lake, day_dirs, open_lake, read_text
+
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
+BUCKET = "mufg-corporate-actions"
 
 # レイク側のformat名(ファイル名) -> (landingテーブル名, パース関数, 列名リスト)
 _PAGES: dict[str, tuple[str, Callable[[str], list[Any]], list[str]]] = {
@@ -49,25 +52,13 @@ _PAGES: dict[str, tuple[str, Callable[[str], list[Any]], list[str]]] = {
 }
 
 
-def disk_dates(lake_root: Path) -> set[str]:
-    """レイクにmufg-corporate-actionsの3ファイルすべてが揃っている日
-    (raw/{yyyy}/{mm}/{dd})。"""
-    base = lake_root / "mufg-corporate-actions" / "raw"
-    out: set[str] = set()
-    if not base.is_dir():
-        return out
-    for year in base.iterdir():
-        if not (year.is_dir() and year.name.isdigit() and len(year.name) == 4):
-            continue
-        for month in year.iterdir():
-            if not (month.is_dir() and month.name.isdigit()):
-                continue
-            for day in month.iterdir():
-                if not (day.is_dir() and day.name.isdigit()):
-                    continue
-                if all((day / f"{fmt}.html").exists() for fmt in _PAGES):
-                    out.add(f"{year.name}-{month.name}-{day.name}")
-    return out
+def disk_dates(lake: Lake) -> set[str]:
+    """レイクにmufg-corporate-actionsの3ファイルすべてが揃っている日({yyyy}/{mm}/{dd})。"""
+    return {
+        date
+        for date, prefix in day_dirs(lake, BUCKET)
+        if all(lake.exists(BUCKET, f"{prefix}{fmt}.html") for fmt in _PAGES)
+    }
 
 
 def _is_valid_part(path: Path) -> bool:
@@ -90,8 +81,8 @@ def landing_logged_dates(landing_root: Path) -> set[str]:
     return out
 
 
-def dates_to_load(lake_root: Path, landing_root: Path) -> list[str]:
-    return sorted(disk_dates(lake_root) - landing_logged_dates(landing_root))
+def dates_to_load(lake: Lake, landing_root: Path) -> list[str]:
+    return sorted(disk_dates(lake) - landing_logged_dates(landing_root))
 
 
 def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
@@ -120,16 +111,15 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def load_one_date(lake_root: Path, landing_root: Path, date: str) -> dict[str, int]:
+def load_one_date(lake: Lake, landing_root: Path, date: str) -> dict[str, int]:
     """1日(週)ぶんを処理し、3つのlandingテーブルへ書く。戻り値は
     {landingテーブル名: 行数}。"""
     yyyy, mm, dd = date.split("-")
-    base_dir = lake_root / "mufg-corporate-actions" / "raw" / yyyy / mm / dd
     loaded_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     counts: dict[str, int] = {}
     for fmt, (table_name, parse_fn, columns) in _PAGES.items():
-        html = (base_dir / f"{fmt}.html").read_text(encoding="utf-8")
+        html = read_text(lake, BUCKET, f"{yyyy}/{mm}/{dd}/{fmt}.html")
         records = parse_fn(html)
 
         data: dict[str, list[str]] = {col: [getattr(r, col) for r in records] for col in columns}
@@ -149,17 +139,17 @@ def load_mufg_corporate_actions() -> dict[str, int]:
     みのため、recent/backlog分割は行わずdbt_buildより前に置く（daily_transform.py
     参照）。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    dates = dates_to_load(lake_root, landing_root)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"mufg-corporate-actions 取り込み対象: {len(dates)} 日 [{head}]")
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        dates = dates_to_load(lake, landing_root)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"mufg-corporate-actions 取り込み対象: {len(dates)} 日 [{head}]")
 
-    total: dict[str, int] = {"dates": 0}
-    for date in dates:
-        counts = load_one_date(lake_root, landing_root, date)
-        total["dates"] += 1
-        for table_name, n in counts.items():
-            total[table_name] = total.get(table_name, 0) + n
-        logger.info(f"  {date}: {counts}")
-    return total
+        total: dict[str, int] = {"dates": 0}
+        for date in dates:
+            counts = load_one_date(lake, landing_root, date)
+            total["dates"] += 1
+            for table_name, n in counts.items():
+                total[table_name] = total.get(table_name, 0) + n
+            logger.info(f"  {date}: {counts}")
+        return total
