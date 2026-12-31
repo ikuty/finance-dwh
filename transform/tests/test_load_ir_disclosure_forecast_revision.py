@@ -12,6 +12,7 @@ import pytest
 import ir_disclosure_forecast_revision_facts as facts
 import ir_disclosure_kessan_pdf
 from flows import load_ir_disclosure_forecast_revision as m
+from flows.lake_store import FsLake
 
 LOGGER = logging.getLogger("test")
 
@@ -39,7 +40,7 @@ def test_targets_exclude_other_kinds_and_reit(tmp_path: Path) -> None:
     put(tmp_path, "2026-11-10", "a")
     put(tmp_path, "2026-11-10", "b", disclosure_kind="kessan_tanshin")
     put(tmp_path, "2026-11-10", "c", company_name="テスト投資法人")
-    assert [p.stem for p, _ in m._targets(tmp_path, "2026-11-10")] == ["a"]
+    assert [Path(k).stem for k, _ in m._targets(FsLake(tmp_path), "2026-11-10")] == ["a"]
 
 
 def test_load_and_reload_when_lake_gains_documents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,13 +49,13 @@ def test_load_and_reload_when_lake_gains_documents(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda _: table)
     put(lake, "2026-11-10", "a")
     days = {"2026-11-10", "2026-11-11"}
-    assert m.dates_to_load(lake, landing, days) == ["2026-11-10"]
-    assert m._load_dates(["2026-11-10"], lake, landing, LOGGER) == {"dates": 1, "rows": 1, "remaining": 0}
+    assert m.dates_to_load(FsLake(lake), landing, days) == ["2026-11-10"]
+    assert m._load_dates(["2026-11-10"], FsLake(lake), landing, LOGGER) == {"dates": 1, "rows": 1, "remaining": 0}
     [row] = read(landing, "2026-11-10")
     assert (row["status"], row["dividend_forecast_annual"], row["file_date"]) == ("ok", "22.00", "2026-11-10")
-    assert m.dates_to_load(lake, landing, days) == []
+    assert m.dates_to_load(FsLake(lake), landing, days) == []
     put(lake, "2026-11-10", "b")
-    assert m.dates_to_load(lake, landing, days) == ["2026-11-10"]
+    assert m.dates_to_load(FsLake(lake), landing, days) == ["2026-11-10"]
 
 
 def test_broken_pdf_does_not_stop_the_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,7 +64,7 @@ def test_broken_pdf_does_not_stop_the_day(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", broken)
     put(tmp_path / "lake", "2026-11-10", "a")
-    assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 1
+    assert m.load_one(FsLake(tmp_path / "lake"), tmp_path / "landing", "2026-11-10", LOGGER) == 1
     assert read(tmp_path / "landing", "2026-11-10")[0]["status"] == "unknown"
 
 
@@ -75,7 +76,7 @@ def test_backfilled_document_without_tdnet_fields_uses_jpx_date(
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda _: table)
     put(tmp_path / "lake", "2026-11-10", "a", tdnet_event_date=None, tdnet_kj_time=None,
         jpx_disclosure_date="2026/11/10")
-    assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 1
+    assert m.load_one(FsLake(tmp_path / "lake"), tmp_path / "landing", "2026-11-10", LOGGER) == 1
     [row] = read(tmp_path / "landing", "2026-11-10")
     assert (row["status"], row["dividend_forecast_annual"], row["disclosed_date"]) == ("ok", "22.00", "2026-11-10")
 
@@ -94,7 +95,7 @@ def test_exception_in_one_document_does_not_stop_the_day(
     monkeypatch.setattr(facts, "run", flaky)
     put(tmp_path / "lake", "2026-11-10", "bad")
     put(tmp_path / "lake", "2026-11-10", "good")
-    assert m.load_one(tmp_path / "lake", tmp_path / "landing", "2026-11-10", LOGGER) == 2
+    assert m.load_one(FsLake(tmp_path / "lake"), tmp_path / "landing", "2026-11-10", LOGGER) == 2
     rows = {r["docid"]: r for r in read(tmp_path / "landing", "2026-11-10")}
     assert rows["bad"]["status"] == "unknown" and "ValueError" in (rows["bad"]["reason"] or "")
     assert not (rows["good"]["reason"] or "").startswith("読み取りで例外")
@@ -110,6 +111,6 @@ def test_empty_partition_only_when_nothing_is_loaded(tmp_path: Path) -> None:
 def test_time_budget_stops_before_next_date(tmp_path: Path) -> None:
     ticks = iter([0.0, 0.0, 100.0])
     got = m._load_dates(
-        ["2026-11-11", "2026-11-10"], tmp_path / "lake", tmp_path / "landing", LOGGER, 50.0, lambda: next(ticks)
+        ["2026-11-11", "2026-11-10"], FsLake(tmp_path / "lake"), tmp_path / "landing", LOGGER, 50.0, lambda: next(ticks)
     )
     assert (got["dates"], got["remaining"]) == (1, 1)

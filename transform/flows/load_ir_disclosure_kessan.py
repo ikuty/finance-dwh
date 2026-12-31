@@ -45,7 +45,8 @@ from prefect import get_run_logger, task
 import ir_disclosure_kessan_facts as facts_stage
 import ir_disclosure_kessan_pdf as pdf_stage
 from flows.ir_kind import is_reit_ixbrl_url
-from flows.lake_ir_index import IrDocs, landing_docid_index, load_ir_docs
+from flows.lake_ir_index import BUCKET, IrDocs, day_docs, key_prefix, landing_docid_index, load_ir_docs
+from flows.lake_store import Lake, open_lake
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
@@ -70,19 +71,11 @@ def _is_kessan_tanshin_meta(meta: dict[str, Any]) -> bool:
     return meta.get("disclosure_kind") == "kessan_tanshin" and not is_reit_ixbrl_url(meta.get("ixbrl_url"))
 
 
-def _is_kessan_tanshin_json(path: Path) -> bool:
-    try:
-        meta = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    return isinstance(meta, dict) and _is_kessan_tanshin_meta(meta)
-
-
-def disk_dates(lake_root: Path, docs: IrDocs | None = None) -> set[str]:
+def disk_dates(lake: Lake, docs: IrDocs | None = None) -> set[str]:
     """レイクにir-disclosure-dlのkessan_tanshinメタデータJSONが存在する日
     (raw/{yyyy}/{mm}/{dd}/*/*.json のうちdisclosure_kind=kessan_tanshinを含む日)。
     docs(lake_ir_index.load_ir_docs)を渡せばレイクを読み直さない。"""
-    docs = docs or load_ir_docs(lake_root)
+    docs = docs or load_ir_docs(lake)
     return {d.date for d in docs.docs if _is_kessan_tanshin_meta(d.meta)}
 
 
@@ -96,10 +89,10 @@ def landing_logged_dates(landing_root: Path) -> set[str]:
     return set(landing_docid_index(landing_root / "ir_disclosure_kessan_facts"))
 
 
-def lake_docids_by_date(lake_root: Path, docs: IrDocs | None = None) -> dict[str, set[str]]:
+def lake_docids_by_date(lake: Lake, docs: IrDocs | None = None) -> dict[str, set[str]]:
     """レイクの事業会社の決算短信(メタデータJSONがkessan_tanshinで、対応するPDFがあるもの。
     load_oneが取り込む対象と同じ)のdocidを、日付ごとに返す。"""
-    docs = docs or load_ir_docs(lake_root)
+    docs = docs or load_ir_docs(lake)
     out: dict[str, set[str]] = {}
     for d in docs.docs:
         if d.has_pdf and _is_kessan_tanshin_meta(d.meta):
@@ -122,7 +115,7 @@ def landing_parquet_docids(table_dir: Path, date: str) -> set[str]:
     return {d for d in tbl.column("docid").to_pylist() if d}
 
 
-def complete_dates(lake_root: Path, landing_root: Path, docs: IrDocs | None = None) -> set[str]:
+def complete_dates(lake: Lake, landing_root: Path, docs: IrDocs | None = None) -> set[str]:
     """landingに取り込み済みで、かつレイクのその日の決算短信がすべて含まれている日付。
 
     パーティションの存在だけで取り込み済みとみなすと、取り込み後にレイクへ追加された文書
@@ -132,29 +125,29 @@ def complete_dates(lake_root: Path, landing_root: Path, docs: IrDocs | None = No
     レイクの書類一覧はlake_ir_index.load_ir_docs(レイクの目録があれば目録)、landingのdocidは
     lake_ir_index.landing_docid_index(変わったパーティションだけ読み直す控え)から得る。"""
     landed = landing_docid_index(landing_root / "ir_disclosure_kessan_facts")
-    lake = lake_docids_by_date(lake_root, docs)
-    return {d for d, ids in landed.items() if lake.get(d, set()) <= ids}
+    in_lake = lake_docids_by_date(lake, docs)
+    return {d for d, ids in landed.items() if in_lake.get(d, set()) <= ids}
 
 
 def recent_dates(today: datetime.date, days: int) -> set[str]:
     return {(today - datetime.timedelta(days=i)).isoformat() for i in range(days + 1)}
 
 
-def _dates_to_load(lake_root: Path, landing_root: Path, docs: IrDocs | None) -> set[str]:
-    docs = docs or load_ir_docs(lake_root)  # レイクの一覧は1回だけ作る
-    return disk_dates(lake_root, docs) - complete_dates(lake_root, landing_root, docs)
+def _dates_to_load(lake: Lake, landing_root: Path, docs: IrDocs | None) -> set[str]:
+    docs = docs or load_ir_docs(lake)  # レイクの一覧は1回だけ作る
+    return disk_dates(lake, docs) - complete_dates(lake, landing_root, docs)
 
 
 def recent_dates_to_load(
-    lake_root: Path, landing_root: Path, today: datetime.date, lookback: int, docs: IrDocs | None = None
+    lake: Lake, landing_root: Path, today: datetime.date, lookback: int, docs: IrDocs | None = None
 ) -> list[str]:
-    return sorted(_dates_to_load(lake_root, landing_root, docs) & recent_dates(today, lookback))
+    return sorted(_dates_to_load(lake, landing_root, docs) & recent_dates(today, lookback))
 
 
 def backlog_dates_to_load(
-    lake_root: Path, landing_root: Path, today: datetime.date, lookback: int, docs: IrDocs | None = None
+    lake: Lake, landing_root: Path, today: datetime.date, lookback: int, docs: IrDocs | None = None
 ) -> list[str]:
-    return sorted(_dates_to_load(lake_root, landing_root, docs) - recent_dates(today, lookback))
+    return sorted(_dates_to_load(lake, landing_root, docs) - recent_dates(today, lookback))
 
 
 def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
@@ -176,39 +169,30 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def _day_dir(lake_root: Path, date: str) -> Path:
-    yyyy, mm, dd = date.split("-")
-    return lake_root / "ir-disclosure-dl" / "raw" / yyyy / mm / dd
+def _kessan_pdfs(lake: Lake, date: str) -> list[tuple[str, dict[str, Any]]]:
+    """対象日のkessan_tanshin PDFのキーと、対応するメタデータ。"""
+    return [
+        (f"{key_prefix(d)}{d.docid}.pdf", d.meta)
+        for d in day_docs(lake, date)
+        if d.has_pdf and _is_kessan_tanshin_meta(d.meta)
+    ]
 
 
-def _kessan_pdf_paths(lake_root: Path, date: str) -> list[tuple[Path, dict[str, str]]]:
-    """対象日のkessan_tanshin PDFパスと、対応するメタデータJSONの中身を返す。"""
-    out: list[tuple[Path, dict[str, str]]] = []
-    for json_path in sorted(_day_dir(lake_root, date).glob("*/*.json")):
-        if not _is_kessan_tanshin_json(json_path):
-            continue
-        pdf_path = json_path.with_suffix(".pdf")
-        if not pdf_path.exists():
-            continue
-        meta = json.loads(json_path.read_text(encoding="utf-8"))
-        out.append((pdf_path, meta))
-    return out
-
-
-def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
+def load_one(lake: Lake, landing_root: Path, date: str) -> int:
     """1日ぶんを処理し、landing.ir_disclosure_kessan_text /
     landing.ir_disclosure_kessan_facts へ書く。戻り値は処理したPDF件数。"""
-    pdfs = _kessan_pdf_paths(lake_root, date)
+    pdfs = _kessan_pdfs(lake, date)
 
     docids: list[str] = []
     texts: list[str] = []
     facts: list[facts_stage.FactRow] = []
-    for pdf_path, meta in pdfs:
-        docid = pdf_path.stem
+    for key, meta in pdfs:
+        docid = Path(key).stem
         title = meta.get("jpx_title") or meta.get("tdnet_title") or ""
         edinet_code = meta.get("edinet_code")
         sec_code = meta.get("sec_code")
-        text = pdf_stage.extract_text(pdf_path)
+        with lake.local_path(BUCKET, key) as pdf_path:
+            text = pdf_stage.extract_text(pdf_path)
         docids.append(docid)
         texts.append(text)
         facts.append(facts_stage.run(text, docid, title, edinet_code=edinet_code, sec_code=sec_code))
@@ -237,7 +221,7 @@ _Logger = logging.Logger | logging.LoggerAdapter[logging.Logger]
 
 def _load_dates(
     dates: list[str],
-    lake_root: Path,
+    lake: Lake,
     landing_root: Path,
     logger: _Logger,
     time_budget_seconds: float = 0.0,
@@ -252,7 +236,7 @@ def _load_dates(
     for date in dates:
         if time_budget_seconds > 0 and clock() - started >= time_budget_seconds:
             break
-        rows = load_one(lake_root, landing_root, date)
+        rows = load_one(lake, landing_root, date)
         total += rows
         done += 1
         logger.info(f"  {date}: {rows} 件")
@@ -267,18 +251,18 @@ def load_ir_disclosure_kessan_recent() -> dict[str, int]:
     """landing/ir_disclosure_kessan_text, landing/ir_disclosure_kessan_facts の
     うち、直近LOOKBACK_DAYS日分(保証枠)を最新化する。dbt buildより前に実行する。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    started = time.monotonic()
-    docs = load_ir_docs(lake_root)
-    dates = recent_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS, docs)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(
-        f"ir_disclosure_kessan 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}] "
-        f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
-    )
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        started = time.monotonic()
+        docs = load_ir_docs(lake)
+        dates = recent_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS, docs)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(
+            f"ir_disclosure_kessan 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}] "
+            f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
+        )
+        return _load_dates(dates, lake, landing_root, logger)
 
 
 @task
@@ -287,18 +271,18 @@ def load_ir_disclosure_kessan_backlog() -> dict[str, int]:
     うち、直近LOOKBACK_DAYS日より前のバックログを最新化する。dbt build/レポート/
     Slack通知より後に実行する。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    started = time.monotonic()
-    docs = load_ir_docs(lake_root)
-    # 新しい日付から取り込む(時間予算で打ち切っても、直近の分が先に反映される)
-    dates = sorted(backlog_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS, docs), reverse=True)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    budget = BACKLOG_TIME_BUDGET_SECONDS
-    logger.info(
-        f"ir_disclosure_kessan 取り込み対象(バックログ): {len(dates)} 日 [{head}] "
-        f"時間予算={'無制限' if budget <= 0 else f'{budget:.0f}秒'} "
-        f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
-    )
-    return _load_dates(dates, lake_root, landing_root, logger, budget)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        started = time.monotonic()
+        docs = load_ir_docs(lake)
+        # 新しい日付から取り込む(時間予算で打ち切っても、直近の分が先に反映される)
+        dates = sorted(backlog_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS, docs), reverse=True)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        budget = BACKLOG_TIME_BUDGET_SECONDS
+        logger.info(
+            f"ir_disclosure_kessan 取り込み対象(バックログ): {len(dates)} 日 [{head}] "
+            f"時間予算={'無制限' if budget <= 0 else f'{budget:.0f}秒'} "
+            f"(判定 {time.monotonic() - started:.1f}秒、レイクの一覧: {docs.source})"
+        )
+        return _load_dates(dates, lake, landing_root, logger, budget)

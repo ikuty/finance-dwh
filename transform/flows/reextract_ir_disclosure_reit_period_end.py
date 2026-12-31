@@ -25,21 +25,24 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
 from flows import load_ir_disclosure_reit as loader
+from flows.lake_ir_index import BUCKET
+from flows.lake_store import Lake, open_lake, read_text
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
 
 
-def _expected_period_end(ixbrl_path: Path, meta: dict[str, str], date: str) -> str | None:
-    html = ixbrl_path.read_text(encoding="utf-8", errors="ignore")
+def _expected_period_end(lake: Lake, key: str, meta: dict[str, Any], date: str) -> str | None:
+    html = read_text(lake, BUCKET, key, errors="ignore")
     return loader.resolve_period_end(html, meta.get("jpx_title") or "", date)
 
 
-def dates_needing_update(lake_root: Path, landing_root: Path) -> list[str]:
+def dates_needing_update(lake: Lake, landing_root: Path) -> list[str]:
     """保存済みのperiod_endが現在のタイトル解析の結果と違う書類、またはlandingに無い書類を
     含む日付(YYYY-MM-DD)。(NULLが埋まる書類、中間決算短信・年の誤記の期末日が変わる書類、
     レイクのファイルを取り直して増えた書類)"""
@@ -57,9 +60,9 @@ def dates_needing_update(lake_root: Path, landing_root: Path) -> list[str]:
             )
         finally:
             con.close()
-        for path, meta in loader._reit_ixbrl_paths(lake_root, date):
-            docid = path.with_suffix("").name
-            expected = _expected_period_end(path, meta, date)
+        for key, meta in loader._reit_ixbrls(lake, date):
+            docid = Path(key).stem
+            expected = _expected_period_end(lake, key, meta, date)
             # landingに無い書類（レイクのファイルを後から取り直した分）も作り直す対象
             if docid not in stored or stored[docid] != expected:
                 out.append(date)
@@ -67,7 +70,7 @@ def dates_needing_update(lake_root: Path, landing_root: Path) -> list[str]:
     return out
 
 
-def summarize(lake_root: Path, landing_root: Path, dates: list[str]) -> tuple[int, int, int]:
+def summarize(lake: Lake, landing_root: Path, dates: list[str]) -> tuple[int, int, int]:
     """作り直す日付内の書類について、(NULLが埋まる件数, 値が変わる件数, 取れないままの件数)。
     landingに無い書類は件数に含めない(新規追加分)。"""
     filled = changed = unresolved = 0
@@ -82,9 +85,9 @@ def summarize(lake_root: Path, landing_root: Path, dates: list[str]) -> tuple[in
             )
         finally:
             con.close()
-        for path, meta in loader._reit_ixbrl_paths(lake_root, date):
-            docid = path.with_suffix("").name
-            new = _expected_period_end(path, meta, date)
+        for key, meta in loader._reit_ixbrls(lake, date):
+            docid = Path(key).stem
+            new = _expected_period_end(lake, key, meta, date)
             old = stored.get(docid)
             if new is None:
                 unresolved += 1
@@ -99,18 +102,19 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    lake_root, landing_root = Path(LAKE_ROOT), Path(LANDING_ROOT)
-    dates = dates_needing_update(lake_root, landing_root)
-    filled, changed, unresolved = summarize(lake_root, landing_root, dates)
-    print(
-        f"対象日付 {len(dates)} 日: 期末日が埋まる書類 {filled} 件、期末日が変わる書類 {changed} 件、"
-        f"取れないままの書類 {unresolved} 件"
-    )
-    if args.dry_run:
-        return
-    for date in dates:
-        loader.load_one(lake_root, landing_root, date)
-    print("完了")
+    landing_root = Path(LANDING_ROOT)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        dates = dates_needing_update(lake, landing_root)
+        filled, changed, unresolved = summarize(lake, landing_root, dates)
+        print(
+            f"対象日付 {len(dates)} 日: 期末日が埋まる書類 {filled} 件、期末日が変わる書類 {changed} 件、"
+            f"取れないままの書類 {unresolved} 件"
+        )
+        if args.dry_run:
+            return
+        for date in dates:
+            loader.load_one(lake, landing_root, date)
+        print("完了")
 
 
 if __name__ == "__main__":

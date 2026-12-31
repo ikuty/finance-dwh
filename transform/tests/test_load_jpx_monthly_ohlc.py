@@ -18,6 +18,7 @@ import pytest
 
 import jpx_stq_pdf
 from flows import load_jpx_monthly_ohlc as m
+from flows.lake_store import FsLake
 
 
 def month_pdf_path(lake: Path, month: str) -> Path:
@@ -88,11 +89,11 @@ def test_disk_months_requires_stq_monthly_pdf(tmp_path: Path) -> None:
     make_month_pdf(tmp_path, "2025-09")
     (tmp_path / "jpx-daily-pdf-dl" / "raw" / "monthly-ohlc" / "2025" / "10").mkdir(parents=True)
 
-    assert m.disk_months(tmp_path) == {"2025-09"}
+    assert m.disk_months(FsLake(tmp_path)) == {"2025-09"}
 
 
 def test_disk_months_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_months(tmp_path) == set()
+    assert m.disk_months(FsLake(tmp_path)) == set()
 
 
 def test_landing_logged_months_requires_marker_part_parquet(tmp_path: Path) -> None:
@@ -125,7 +126,7 @@ def test_months_to_load_excludes_already_loaded(tmp_path: Path) -> None:
     done_dir.mkdir(parents=True)
     (done_dir / "part.parquet").write_bytes(b"x")
 
-    assert m.months_to_load(lake, landing) == ["2020-02", "2025-09"]
+    assert m.months_to_load(FsLake(lake), landing) == ["2020-02", "2025-09"]
 
 
 # --- load_one_month(jpx_stq_pdf.iter_words を monkeypatch) -------------------
@@ -145,7 +146,7 @@ def test_load_one_month_splits_into_day_partitions_and_writes_marker(
 
     monkeypatch.setattr(jpx_stq_pdf, "iter_words", fake_iter_words)
 
-    result = m.load_one_month(lake, landing, "2025-09")
+    result = m.load_one_month(FsLake(lake), landing, "2025-09")
 
     assert result == {"days": 2, "rows": 2}
 
@@ -190,7 +191,7 @@ def test_load_one_month_raises_and_skips_marker_when_zero_records(
     monkeypatch.setattr(jpx_stq_pdf, "iter_words", fake_iter_words_no_header)
 
     with pytest.raises(ValueError, match="2025-09"):
-        m.load_one_month(lake, landing, "2025-09")
+        m.load_one_month(FsLake(lake), landing, "2025-09")
 
     assert not (landing / "jpx_monthly_ohlc_loaded_months" / "file_month=2025-09").exists()
     assert not (landing / "jpx_monthly_ohlc_facts").exists()

@@ -3,13 +3,14 @@
 取り出す。DuckDB 自身の CSV パーサーは EDINET の長大なテキストブロック（引用符付き
 フィールドが数万文字に及ぶ）で解析エラーになることを実機で確認したため、この
 stdlib（csv モジュール）実装で明細をパースしてから DuckDB に渡す
-（`transform/flows/load_edinet.py` が `run()` / `iter_csv_files()` /
-`provenance_from_path()` を直接 import して使う。詳細は docs/raw_landing_design.md）。
+（`transform/flows/load_edinet.py` が `run()` を import して使う。詳細は
+docs/raw_landing_design.md）。
 
-レイク上のパス:
-    {LAKE_ROOT}/edinet-dl/raw/{yyyy}/{mm}/{dd}/{edinetCode}/csv/{docID}/{name}.csv.gz
+レイク上のキー（バケット edinet。fs では {LAKE_ROOT}/edinet-dl/raw/ の下）:
+    {yyyy}/{mm}/{dd}/{edinetCode}/csv/{docID}/{name}.csv.gz   （Mac Mini）
+    {yyyy}/{mm}/{dd}/{edinetCode}/csv/{docID}.zip             （ikutylake）
 
-各 .csv.gz は EDINET CSV 仕様どおり「BOM 付き UTF-16LE・CRLF・タブ区切り・全フィールドを
+CSV は EDINET の仕様どおり「BOM 付き UTF-16LE・CRLF・タブ区切り・全フィールドを
 ダブルクォートで囲む・固定 9 列」。値にはテキストブロック（改行を含む長文）が入りうるため、
 行単位のテキスト処理ではなく csv モジュールでパースする。
 
@@ -23,10 +24,10 @@ stdlib（csv モジュール）実装で明細をパースしてから DuckDB �
     python3 edinet_csv_fdw.py [LAKE_ROOT]                      # 全期間
     python3 edinet_csv_fdw.py [LAKE_ROOT] --date 2026-09-10    # その日だけ
 
-`--date` を付けると走査を `raw/{yyyy}/{mm}/{dd}/` 配下だけに絞る（load_edinet.py は
+`--date` を付けると走査をその日の配下だけに絞る（load_edinet.py は
 常にこの形で日付単位に呼ぶ）。
 
-破損ファイル（gzip でない・途中で切れている等）は stderr に警告を出して読み飛ばし、
+破損ファイル（gzip・zip でない、途中で切れている等）は stderr に警告を出して読み飛ばし、
 走査全体は止めない（1 ファイルの不整合で全体が読めなくなるのを避ける）。
 """
 
@@ -35,14 +36,21 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import io
 import re
 import signal
 import sys
+import zipfile
+import zlib
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol, cast
 
 DEFAULT_LAKE_ROOT = "/lake"
+BUCKET = "edinet"
+# zip の中の CSV はこのディレクトリにある(edinet-dl は展開するときに外していた)。
+ZIP_PREFIX = "XBRL_TO_CSV/"
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -74,34 +82,85 @@ class RowWriter(Protocol):
     def writerow(self, row: list[str]) -> object: ...
 
 
-def iter_csv_files(lake_root: Path, date: str | None = None) -> Iterator[Path]:
-    """レイク配下の EDINET CSV(.csv.gz) をパス順に列挙する。
+class Source(Protocol):
+    """レイクの読み口のうち、ここで使う操作(flows/lake_store.py の Lake)。"""
 
-    date（'YYYY-MM-DD'）を渡すと raw/{yyyy}/{mm}/{dd}/ 配下だけに絞る。
+    def children(self, bucket: str, prefix: str = "") -> list[str]: ...
+
+    def read(self, bucket: str, key: str) -> bytes: ...
+
+
+@dataclass(frozen=True)
+class CsvObject:
+    """CSV が入った1オブジェクト。zip(1書類ぶん)か、csv.gz(1ファイル)。"""
+
+    file_date: str
+    edinet_code: str
+    doc_id: str
+    key: str
+
+
+def _day_prefixes(source: Source, date: str | None) -> Iterator[tuple[str, str]]:
+    """(YYYY-MM-DD, "yyyy/mm/dd/") を日付順に返す。date を渡すとその日だけ。"""
+    if date is not None:
+        yield date, date.replace("-", "/") + "/"
+        return
+    for year in source.children(BUCKET):
+        if not (year.isdigit() and len(year) == 4):
+            continue
+        for month in source.children(BUCKET, f"{year}/"):
+            for day in source.children(BUCKET, f"{year}/{month}/"):
+                yield f"{year}-{month}-{day}", f"{year}/{month}/{day}/"
+
+
+def iter_csv_objects(source: Source, date: str | None = None) -> Iterator[CsvObject]:
+    """EDINET CSV のオブジェクトを (日付, edinetCode, docID, ファイル名) の順に列挙する。
+
+    {yyyy}/{mm}/{dd}/{edinetCode}/csv/ の下は、次のどちらか。
+    - {docID}/{name}.csv.gz : 今の Mac Mini の形(移行で zip に作り直せなかった書類も)
+    - {docID}.zip           : ikutylake の形(届いた zip、移行で作り直した zip)
     """
-    base = lake_root / "edinet-dl" / "raw"
-    # {yyyy}/{mm}/{dd}/{edinetCode}/csv/{docID}/*.csv.gz
-    if date is None:
-        pattern = "*/*/*/*/csv/*/*.csv.gz"
-    else:
-        yyyy, mm, dd = date.split("-")
-        pattern = f"{yyyy}/{mm}/{dd}/*/csv/*/*.csv.gz"
-    yield from sorted(base.glob(pattern))
+    for file_date, day in _day_prefixes(source, date):
+        for code in source.children(BUCKET, day):
+            base = f"{day}{code}/csv/"
+            for entry in source.children(BUCKET, base):
+                if entry.endswith(".zip"):
+                    yield CsvObject(file_date, code, entry.removesuffix(".zip"), base + entry)
+                    continue
+                for name in source.children(BUCKET, f"{base}{entry}/"):
+                    if name.endswith(".csv.gz"):
+                        yield CsvObject(file_date, code, entry, f"{base}{entry}/{name}")
 
 
-def provenance_from_path(path: Path, lake_root: Path) -> tuple[str, str, str]:
-    """.csv.gz のパスから (file_date, edinet_code, doc_id) を取り出す。
+def _iter_rows(binary: IO[bytes]) -> Iterator[list[str]]:
+    """EDINET CSV のバイト列を読み、ヘッダを除いた明細行(9列に正規化済み)を yield する。"""
+    with io.TextIOWrapper(binary, encoding="utf-16", newline="") as fh:
+        reader = csv.reader(fh, delimiter="\t", quotechar='"')
+        next(reader, None)  # ヘッダ行を捨てる
+        for row in reader:
+            if not row:
+                continue
+            yield normalize_row(row)
 
-    期待するパス構造:
-        {lake_root}/edinet-dl/raw/{yyyy}/{mm}/{dd}/{edinetCode}/csv/{docID}/{name}.csv.gz
-    """
-    rel = path.relative_to(lake_root / "edinet-dl" / "raw")
-    parts = rel.parts
-    # parts = (yyyy, mm, dd, edinetCode, "csv", docID, name.csv.gz)
-    if len(parts) != 7 or parts[4] != "csv":
-        raise ValueError(f"想定外の CSV パス構造: {path}")
-    file_date = f"{parts[0]}-{parts[1]}-{parts[2]}"
-    return file_date, parts[3], parts[5]
+
+def _zip_csv_names(archive: zipfile.ZipFile) -> list[str]:
+    """zip の中の CSV を、展開して置いた場合(接頭辞を外して .gz)と同じ順で返す。"""
+    names = [
+        n
+        for n in archive.namelist()
+        if n.endswith(".csv") and "/" not in n.removeprefix(ZIP_PREFIX)
+    ]
+    return sorted(names, key=lambda n: n.removeprefix(ZIP_PREFIX) + ".gz")
+
+
+def iter_object_rows(data: bytes, key: str) -> Iterator[list[str]]:
+    """1オブジェクトの中身から明細行を yield する。"""
+    if not key.endswith(".zip"):
+        yield from _iter_rows(cast(IO[bytes], gzip.GzipFile(fileobj=io.BytesIO(data))))
+        return
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in _zip_csv_names(archive):
+            yield from _iter_rows(archive.open(name))
 
 
 def normalize_row(row: list[str]) -> list[str]:
@@ -129,18 +188,18 @@ def iter_data_rows(path: Path) -> Iterator[list[str]]:
             yield normalize_row(row)
 
 
-def run(lake_root: Path, out: RowWriter, date: str | None = None) -> int:
-    """走査して out へ書き出す。戻り値は読み飛ばした破損ファイル数。"""
+def run(source: Source, out: RowWriter, date: str | None = None) -> int:
+    """走査して out へ書き出す。戻り値は読み飛ばした破損オブジェクト・ファイル数。"""
     skipped = 0
-    for path in iter_csv_files(lake_root, date):
+    for obj in iter_csv_objects(source, date):
         try:
-            file_date, edinet_code, doc_id = provenance_from_path(path, lake_root)
-            for row in iter_data_rows(path):
-                out.writerow([file_date, edinet_code, doc_id, *row])
+            data = source.read(BUCKET, obj.key)
+            for row in iter_object_rows(data, obj.key):
+                out.writerow([obj.file_date, obj.edinet_code, obj.doc_id, *row])
         except BrokenPipeError:
             raise  # 下流がパイプを閉じた。読み飛ばしとして数えず即座に抜ける。
-        except (OSError, EOFError, UnicodeError, ValueError, csv.Error) as e:
-            print(f"warning: skip {path}: {e}", file=sys.stderr)
+        except (OSError, EOFError, UnicodeError, ValueError, csv.Error, zipfile.BadZipFile, zlib.error) as e:
+            print(f"warning: skip {obj.key}: {e}", file=sys.stderr)
             skipped += 1
     return skipped
 
@@ -168,8 +227,12 @@ def main(argv: list[str]) -> int:
     _restore_default_sigpipe()
     args = _parse_args(argv)
     writer = csv.writer(sys.stdout, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    # 単体スクリプトとして実行すると sys.path は fdw/ だけになるので、flows の親を足す。
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    from flows.lake_store import FsLake
+
     try:
-        skipped = run(Path(args.lake_root), writer, args.date)
+        skipped = run(FsLake(Path(args.lake_root)), writer, args.date)
     except BrokenPipeError:
         # 下流（例: `| head`）がパイプを閉じた。SIGPIPE 相当として静かに終わる。
         return 0

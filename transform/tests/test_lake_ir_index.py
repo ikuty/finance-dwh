@@ -18,6 +18,8 @@ from flows import lake_ir_index as idx
 from flows import load_ir_disclosure_forecast_revision as forecast
 from flows import load_ir_disclosure_kessan as kessan
 from flows import load_ir_disclosure_reit as reit
+from flows.lake_store import FsLake, S3Lake
+from test_lake_store import FakeS3, _object, _put_run
 
 REIT_IXBRL = "081220260917537732_tse-anrejpsm-32690-20260917332690-ixbrl.htm"
 
@@ -55,7 +57,7 @@ def write_manifest(lake: Path, docs: list[idx.IrDoc], built: bool = True) -> Pat
 
 
 def manifest_from_scan(lake: Path) -> None:
-    write_manifest(lake, idx.load_ir_docs(lake).docs)
+    write_manifest(lake, idx.load_ir_docs(FsLake(lake)).docs)
 
 
 def forbid_json_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,7 +94,7 @@ def test_scan_without_manifest(tmp_path: Path) -> None:
     (raw / "2026" / "09" / "18" / "E4" / "half.pdf").write_bytes(b"%PDF")  # JSON無し=書きかけ
     (raw / "tmp" / "01" / "01" / "E1").mkdir(parents=True)  # 年でないディレクトリは見ない
 
-    got = idx.load_ir_docs(tmp_path)
+    got = idx.load_ir_docs(FsLake(tmp_path))
 
     assert got.source == "scan"
     by_id = {d.docid: d for d in got.docs}
@@ -103,17 +105,17 @@ def test_scan_without_manifest(tmp_path: Path) -> None:
 
 
 def test_no_lake_is_empty(tmp_path: Path) -> None:
-    assert idx.load_ir_docs(tmp_path) == idx.IrDocs([], "scan")
+    assert idx.load_ir_docs(FsLake(tmp_path)) == idx.IrDocs([], "scan")
 
 
 def test_manifest_is_used_without_opening_lake_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     put_doc(tmp_path, "2026-09-17", "E1", "docA")
     put_doc(tmp_path, "2026-09-18", "E2", "docB", kind="forecast_revision")
     manifest_from_scan(tmp_path)
-    expected = sorted(idx.load_ir_docs(tmp_path).docs, key=lambda d: d.docid)
+    expected = sorted(idx.load_ir_docs(FsLake(tmp_path)).docs, key=lambda d: d.docid)
     forbid_json_reads(monkeypatch)
 
-    got = idx.load_ir_docs(tmp_path)
+    got = idx.load_ir_docs(FsLake(tmp_path))
 
     assert got.source == "manifest"
     assert sorted(got.docs, key=lambda d: d.docid) == expected
@@ -122,7 +124,7 @@ def test_manifest_is_used_without_opening_lake_json(tmp_path: Path, monkeypatch:
 def test_manifest_without_built_marker_is_ignored(tmp_path: Path) -> None:
     put_doc(tmp_path, "2026-09-17", "E1", "docA")
     write_manifest(tmp_path, [], built=False)
-    assert idx.load_ir_docs(tmp_path).source == "scan"
+    assert idx.load_ir_docs(FsLake(tmp_path)).source == "scan"
 
 
 def test_manifest_last_line_wins_and_broken_lines_are_skipped(tmp_path: Path) -> None:
@@ -134,7 +136,7 @@ def test_manifest_last_line_wins_and_broken_lines_are_skipped(tmp_path: Path) ->
         f.write('{"date": "2026-09-19", "edin')  # 電源断で書きかけの最終行
         f.write('\n{"date": "2026-09-19"}\n')  # 必要なキーが無い行
 
-    got = idx.load_ir_docs(tmp_path)
+    got = idx.load_ir_docs(FsLake(tmp_path))
 
     assert got.docs == [new] and got.source == "manifest"
 
@@ -145,7 +147,7 @@ def test_days_missing_from_manifest_are_scanned(tmp_path: Path) -> None:
     put_doc(tmp_path, "2026-09-18", "E2", "docNew")  # 目録対応前のコードで書かれた日
     put_doc(tmp_path, "2026-09-17", "E3", "docLate")  # 既知の日に後から足された書類(verifyで検出する範囲)
 
-    got = idx.load_ir_docs(tmp_path)
+    got = idx.load_ir_docs(FsLake(tmp_path))
 
     assert got.source == "manifest+scan(1日)"
     assert {d.docid for d in got.docs} == {"docA", "docNew"}
@@ -155,12 +157,12 @@ def test_run_cache_reads_lake_once(tmp_path: Path) -> None:
     put_doc(tmp_path, "2026-09-17", "E1", "docA")
     idx.enable_run_cache()
     try:
-        first = idx.load_ir_docs(tmp_path)
+        first = idx.load_ir_docs(FsLake(tmp_path))
         put_doc(tmp_path, "2026-09-18", "E2", "docB")  # フローの途中でレイクは変わらない前提
-        assert idx.load_ir_docs(tmp_path) is first
+        assert idx.load_ir_docs(FsLake(tmp_path)) is first
     finally:
         idx.disable_run_cache()
-    assert {d.docid for d in idx.load_ir_docs(tmp_path).docs} == {"docA", "docB"}
+    assert {d.docid for d in idx.load_ir_docs(FsLake(tmp_path)).docs} == {"docA", "docB"}
 
 
 def test_unreadable_manifest_dir_falls_back_to_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,7 +173,7 @@ def test_unreadable_manifest_dir_falls_back_to_scan(tmp_path: Path, monkeypatch:
         raise OSError("io error")
 
     monkeypatch.setattr(idx, "open", boom, raising=False)
-    got = idx.load_ir_docs(tmp_path)
+    got = idx.load_ir_docs(FsLake(tmp_path))
     assert got.source == "scan" and [d.docid for d in got.docs] == ["docA"]
 
 
@@ -268,9 +270,59 @@ def test_loaders_decide_the_same_with_and_without_manifest(
         forbid_json_reads(monkeypatch)
     today = datetime.date(2026, 9, 21)
 
-    assert kessan.complete_dates(lake, landing) == {"2026-09-18"}
-    assert kessan.recent_dates_to_load(lake, landing, today, lookback=7) == ["2026-09-17"]
-    assert kessan.backlog_dates_to_load(lake, landing, today, lookback=1) == ["2026-09-17"]
-    assert reit.disk_dates(lake) == {"2026-09-19"}
-    assert forecast.dates_to_load(lake, landing, {"2026-09-17", "2026-09-20"}) == []
-    assert forecast.lake_docids_by_date(lake) == {"2026-09-20": {"fA", "fB"}}
+    assert kessan.complete_dates(FsLake(lake), landing) == {"2026-09-18"}
+    assert kessan.recent_dates_to_load(FsLake(lake), landing, today, lookback=7) == ["2026-09-17"]
+    assert kessan.backlog_dates_to_load(FsLake(lake), landing, today, lookback=1) == ["2026-09-17"]
+    assert reit.disk_dates(FsLake(lake)) == {"2026-09-19"}
+    assert forecast.dates_to_load(FsLake(lake), landing, {"2026-09-17", "2026-09-20"}) == []
+    assert forecast.lake_docids_by_date(FsLake(lake)) == {"2026-09-20": {"fA", "fB"}}
+
+
+# --- s3(実行記録)の書類一覧 -----------------------------------------------------------------
+
+
+def s3_lake_from(lake: Path, work: Path, keep_json: bool = True) -> S3Lake:
+    """fs のレイクと同じファイルを、実行記録つきで偽の S3 に置く。writer_meta は PDF の記録に付ける。"""
+    raw = lake / "ir-disclosure-dl" / "raw"
+    s3 = FakeS3()
+    objects: list[tuple[dict[str, Any], bytes]] = []
+    for path in sorted(p for p in raw.rglob("*") if p.is_file()):
+        if path.suffix == ".json" and not keep_json:
+            continue
+        meta = None
+        sidecar = path.with_suffix(".json")
+        if path.suffix == ".pdf" and sidecar.is_file():
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        key = path.relative_to(raw).as_posix()
+        objects.append((_object("ir-disclosure", key, data, writer_meta=meta), data))
+    _put_run(s3, "ir-disclosure-dl", "20260921T040000-aaaa", objects)
+    return S3Lake(s3, work / "index.db")
+
+
+def test_records_give_the_same_documents_as_fs(tmp_path: Path) -> None:
+    lake = tmp_path / "lake"
+    _lake_for_all_loaders(lake)
+    fs = FsLake(lake)
+    s3 = s3_lake_from(lake, tmp_path)
+
+    got = idx.load_ir_docs(s3)
+
+    key = lambda d: (d.date, d.edinet_code, d.docid)  # noqa: E731
+    assert got.source == "records"
+    assert sorted(got.docs, key=key) == sorted(idx.load_ir_docs(fs).docs, key=key)
+    for date in ("2026-09-17", "2026-09-18", "2026-09-19", "2026-09-21"):
+        assert idx.day_docs(s3, date) == idx.day_docs(fs, date)
+    s3.close()
+
+
+def test_records_without_json_files_use_writer_meta(tmp_path: Path) -> None:
+    """メタデータJSONを置かなくなった後も、PDF の記録の writer_meta から書類が分かる(移行計画D6)。"""
+    lake = tmp_path / "lake"
+    meta = put_doc(lake, "2026-09-17", "E1", "docA")
+    put_doc(lake, "2026-09-19", "E5", "rA", ixbrl=REIT_IXBRL)
+    s3 = s3_lake_from(lake, tmp_path, keep_json=False)
+
+    assert idx.day_docs(s3, "2026-09-17") == [idx.IrDoc("2026-09-17", "E1", "docA", meta, frozenset({"docA.pdf"}))]
+    assert idx.day_docs(s3, "2026-09-19")[0].files == {"rA.pdf", REIT_IXBRL}
+    s3.close()
