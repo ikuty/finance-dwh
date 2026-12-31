@@ -50,7 +50,8 @@ from pathlib import Path
 from prefect import flow, get_run_logger, task
 
 from flows.lake_ir_index import enable_run_cache as enable_ir_docs_run_cache
-from flows.lake_store import lake_backend
+from flows import lake_mirror
+from flows.lake_store import S3Lake, lake_backend, open_lake
 from flows.load_edinet import load_edinet_csv_facts_backlog, load_edinet_csv_facts_recent
 from flows.load_ir_disclosure_forecast_revision import (
     load_ir_disclosure_forecast_revision_backlog,
@@ -122,7 +123,20 @@ def ensure_data_dirs() -> None:
 
 
 @task
-def dbt_build() -> DbtBuildResult:
+def prepare_dbt_lake() -> str | None:
+    """s3 のとき、dbt が読む原本をローカルへ写して、その場所を返す。fs では None(LAKE_ROOT のまま)。"""
+    if lake_backend() == "fs":
+        return None
+    dest = Path(os.environ.get("LAKE_MIRROR_ROOT", "/data/lake_mirror"))
+    with open_lake(Path(os.environ.get("LAKE_ROOT", "/lake"))) as lake:
+        assert isinstance(lake, S3Lake)
+        counts = lake_mirror.sync(lake, dest)
+    get_run_logger().info(f"dbt 用にレイクの原本を写した: 対象{counts['files']}件 / 取得{counts['fetched']}件")
+    return str(dest)
+
+
+@task
+def dbt_build(lake_root: str | None = None) -> DbtBuildResult:
     """dbt build を実行し、結果を解析して返す（例外は投げない）。
 
     tag:jquants_validation は常に除外する（2026-10-06決定）。第三者データ
@@ -149,7 +163,8 @@ def dbt_build() -> DbtBuildResult:
     ]
     logger.info("実行: " + " ".join(cmd))
     started = time.monotonic()
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603
+    env = None if lake_root is None else {**os.environ, "LAKE_ROOT": lake_root}
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)  # noqa: S603
     duration = time.monotonic() - started
 
     output = proc.stdout + proc.stderr
@@ -246,16 +261,9 @@ def notify_test_violations() -> None:
     logger.info(f"テスト違反のSlack通知を送信しました({len(violations)}件のテスト)")
 
 
-def require_supported_backend() -> None:
-    """s3 は取り込み側の対応が済むまで使えない。fs を混ぜて読まないよう、何もせず止める(#218)。"""
-    if lake_backend() != "fs":
-        raise RuntimeError("LAKE_BACKEND=s3 はまだ使えない(取り込みが未対応、finance-dwh #218)")
-
-
 @flow(name="finance-dwh-daily-transform")
 def daily_transform() -> str:
     logger = get_run_logger()
-    require_supported_backend()
     ensure_data_dirs()
     # ir-disclosure-dlの書類一覧を、このフローの間は1回だけ読む(flows/lake_ir_index.py参照)
     enable_ir_docs_run_cache()
@@ -294,7 +302,7 @@ def daily_transform() -> str:
         f"商号変更{mufg_loaded.get('mufg_company_name_changes', 0)}件"
     )
 
-    result = dbt_build()
+    result = dbt_build(prepare_dbt_lake())
     # mart 転送サービス(finance-dwh-mart-transfer)が、失敗した日のmartをVPSへ送らないための印
     write_build_marker(result.ok)
 
