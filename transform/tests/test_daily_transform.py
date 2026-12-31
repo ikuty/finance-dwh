@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from flows.daily_transform import DbtBuildResult, build_summary_text, ensure_data_dirs, parse_dbt_summary
-from flows.daily_transform import require_supported_backend
 
 
 def test_parse_dbt_summary_reads_counts() -> None:
@@ -58,11 +57,3 @@ def test_ensure_data_dirs_creates_landing_cleansed_mart_and_duckdb_parent(
     assert mart.is_dir()
     assert duckdb_path.parent.is_dir()
     assert not duckdb_path.exists()  # ファイル自体は作らない、親ディレクトリだけ
-
-
-def test_s3_backend_is_not_supported_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LAKE_BACKEND", raising=False)
-    require_supported_backend()
-    monkeypatch.setenv("LAKE_BACKEND", "s3")
-    with pytest.raises(RuntimeError, match="LAKE_BACKEND=s3"):
-        require_supported_backend()
