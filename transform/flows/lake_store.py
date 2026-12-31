@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import json
@@ -136,7 +137,7 @@ class S3Lake:
 
     def __init__(self, client: S3Client, index_path: Path) -> None:
         self.client = client
-        self.db = sqlite3.connect(index_path)
+        self.db = sqlite3.connect(index_path, check_same_thread=False)
         self.db.execute(
             "CREATE TABLE objects (bucket TEXT, key TEXT, size_bytes INTEGER, sha256 TEXT, kind TEXT,"
             " doc_id TEXT, file_date TEXT, entity_code TEXT, writer_meta TEXT, members TEXT,"
@@ -252,15 +253,37 @@ def s3_client(env: Mapping[str, str]) -> S3Client:
     return cast(S3Client, client)
 
 
+def day_dirs(lake: Lake, bucket: str, prefix: str = "") -> Iterator[tuple[str, str]]:
+    """prefix の下の {yyyy}/{mm}/{dd}/ を (日付 YYYY-MM-DD, その日の prefix) で返す。"""
+    for year in lake.children(bucket, prefix):
+        if not (year.isdigit() and len(year) == 4):
+            continue
+        for month in lake.children(bucket, f"{prefix}{year}/"):
+            if not month.isdigit():
+                continue
+            for day in lake.children(bucket, f"{prefix}{year}/{month}/"):
+                if day.isdigit():
+                    yield f"{year}-{month}-{day}", f"{prefix}{year}/{month}/{day}/"
+
+
+# s3 の索引は実行記録を全部読んで作るので、プロセス(=日次フロー1回)の中で1つを使い回す。
+# レイクの取り込みは変換より前に終わる前提で、途中では読み直さない。
+_shared_s3: S3Lake | None = None
+
+
+def _shared_s3_lake(env: Mapping[str, str]) -> S3Lake:
+    global _shared_s3
+    if _shared_s3 is None:
+        work = tempfile.TemporaryDirectory()
+        _shared_s3 = S3Lake(s3_client(env), Path(work.name) / "lake_index.db")
+        atexit.register(work.cleanup)
+    return _shared_s3
+
+
 @contextlib.contextmanager
 def open_lake(lake_root: Path, env: Mapping[str, str] | None = None) -> Iterator[Lake]:
     env = os.environ if env is None else env
     if lake_backend(env) == "fs":
         yield FsLake(lake_root)
         return
-    with tempfile.TemporaryDirectory() as work:
-        lake = S3Lake(s3_client(env), Path(work) / "lake_index.db")
-        try:
-            yield lake
-        finally:
-            lake.close()
+    yield _shared_s3_lake(env)

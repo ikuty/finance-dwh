@@ -34,22 +34,22 @@ from prefect import get_run_logger, task
 import jpx_monthly_ohlc_facts
 import jpx_stq_pdf
 
+from flows.lake_store import Lake, open_lake
+
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
+BUCKET = "jpx-daily-pdf"
 
 
-def disk_months(lake_root: Path) -> set[str]:
-    """レイクにJPX形式Bの stq_monthly.pdf が存在する月(raw/monthly-ohlc/{yyyy}/{mm})。"""
-    base = lake_root / "jpx-daily-pdf-dl" / "raw" / "monthly-ohlc"
+def disk_months(lake: Lake) -> set[str]:
+    """レイクにJPX形式Bの stq_monthly.pdf が存在する月(monthly-ohlc/{yyyy}/{mm})。"""
     out: set[str] = set()
-    if not base.is_dir():
-        return out
-    for year in base.iterdir():
-        if not (year.is_dir() and year.name.isdigit() and len(year.name) == 4):
+    for year in lake.children(BUCKET, "monthly-ohlc/"):
+        if not (year.isdigit() and len(year) == 4):
             continue
-        for month in year.iterdir():
-            if month.is_dir() and month.name.isdigit() and (month / "stq_monthly.pdf").exists():
-                out.add(f"{year.name}-{month.name}")
+        for month in lake.children(BUCKET, f"monthly-ohlc/{year}/"):
+            if month.isdigit() and lake.exists(BUCKET, f"monthly-ohlc/{year}/{month}/stq_monthly.pdf"):
+                out.add(f"{year}-{month}")
     return out
 
 
@@ -72,8 +72,8 @@ def landing_logged_months(landing_root: Path) -> set[str]:
     return out
 
 
-def months_to_load(lake_root: Path, landing_root: Path) -> list[str]:
-    return sorted(disk_months(lake_root) - landing_logged_months(landing_root))
+def months_to_load(lake: Lake, landing_root: Path) -> list[str]:
+    return sorted(disk_months(lake) - landing_logged_months(landing_root))
 
 
 def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
@@ -102,12 +102,12 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def _pdf_path(lake_root: Path, month: str) -> Path:
+def _pdf_key(month: str) -> str:
     yyyy, mm = month.split("-")
-    return lake_root / "jpx-daily-pdf-dl" / "raw" / "monthly-ohlc" / yyyy / mm / "stq_monthly.pdf"
+    return f"monthly-ohlc/{yyyy}/{mm}/stq_monthly.pdf"
 
 
-def load_one_month(lake_root: Path, landing_root: Path, month: str) -> dict[str, int]:
+def load_one_month(lake: Lake, landing_root: Path, month: str) -> dict[str, int]:
     """1ヶ月ぶんを処理し、日付ごとに landing.jpx_monthly_ohlc_facts へ書く。
 
     戻り値は {"days": 書き出した日数, "rows": 総レコード数}。
@@ -115,8 +115,8 @@ def load_one_month(lake_root: Path, landing_root: Path, month: str) -> dict[str,
     # words は list() 化せず、ジェネレータのままStage2へ渡す(1ヶ月ぶんを一度に
     # メモリへ保持しないため。実機でのメモリ逼迫を踏まえた修正、
     # jpx_monthly_ohlc_facts.pyのモジュールdocstring参照)。
-    words = jpx_stq_pdf.iter_words(_pdf_path(lake_root, month))
-    records = jpx_monthly_ohlc_facts.build_records(words)
+    with lake.local_path(BUCKET, _pdf_key(month)) as pdf_path:
+        records = jpx_monthly_ohlc_facts.build_records(jpx_stq_pdf.iter_words(pdf_path))
     if not records:
         # JPXは営業日ごとに必ず取引があるため0件は正常なケースが無い。ヘッダー
         # 検出失敗等でbuild_recordsが静かに0件を返すケースが実機で発生した
@@ -156,16 +156,16 @@ def load_one_month(lake_root: Path, landing_root: Path, month: str) -> dict[str,
 def load_jpx_monthly_ohlc_facts() -> dict[str, int]:
     """landing/jpx_monthly_ohlc_facts を最新化する(未取り込みの月をすべて処理)。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    months = months_to_load(lake_root, landing_root)
-    head = ", ".join(months[:3]) + (" ..." if len(months) > 3 else "")
-    logger.info(f"jpx_monthly_ohlc 取り込み対象: {len(months)} ヶ月 [{head}]")
-    total_days = 0
-    total_rows = 0
-    for month in months:
-        result = load_one_month(lake_root, landing_root, month)
-        total_days += result["days"]
-        total_rows += result["rows"]
-        logger.info(f"  {month}: {result['days']}日 / {result['rows']}行")
-    return {"months": len(months), "days": total_days, "rows": total_rows}
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        months = months_to_load(lake, landing_root)
+        head = ", ".join(months[:3]) + (" ..." if len(months) > 3 else "")
+        logger.info(f"jpx_monthly_ohlc 取り込み対象: {len(months)} ヶ月 [{head}]")
+        total_days = 0
+        total_rows = 0
+        for month in months:
+            result = load_one_month(lake, landing_root, month)
+            total_days += result["days"]
+            total_rows += result["rows"]
+            logger.info(f"  {month}: {result['days']}日 / {result['rows']}行")
+        return {"months": len(months), "days": total_days, "rows": total_rows}

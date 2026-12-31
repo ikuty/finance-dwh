@@ -132,3 +132,8 @@ def test_backend(tmp_path: Path) -> None:
         lake_store.lake_backend({"LAKE_BACKEND": "S3"})
     with lake_store.open_lake(tmp_path, {}) as lake:
         assert isinstance(lake, lake_store.FsLake)
+
+
+def test_day_dirs(lake: lake_store.Lake) -> None:
+    assert list(lake_store.day_dirs(lake, "edinet")) == [("2026-01-05", "2026/01/05/"), ("2026-01-06", "2026/01/06/")]
+    assert list(lake_store.day_dirs(lake, "edinet", "response/")) == [("2026-01-05", "response/2026/01/05/")]

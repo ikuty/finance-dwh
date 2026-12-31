@@ -44,29 +44,23 @@ from prefect import get_run_logger, task
 import jpx_stq_facts
 import jpx_stq_pdf
 
+from flows.lake_store import Lake, day_dirs, open_lake
+
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
 LOOKBACK_DAYS = int(os.environ.get("LANDING_LOOKBACK_DAYS", "7"))
+BUCKET = "jpx-daily-pdf"
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
 
 
-def disk_dates(lake_root: Path) -> set[str]:
-    """レイクにJPX形式Cの stq.pdf が存在する日(raw/detailed-daily/{yyyy}/{mm}/{dd})。"""
-    base = lake_root / "jpx-daily-pdf-dl" / "raw" / "detailed-daily"
-    out: set[str] = set()
-    if not base.is_dir():
-        return out
-    for year in base.iterdir():
-        if not (year.is_dir() and year.name.isdigit() and len(year.name) == 4):
-            continue
-        for month in year.iterdir():
-            if not (month.is_dir() and month.name.isdigit()):
-                continue
-            for day in month.iterdir():
-                if day.is_dir() and day.name.isdigit() and (day / "stq.pdf").exists():
-                    out.add(f"{year.name}-{month.name}-{day.name}")
-    return out
+def disk_dates(lake: Lake) -> set[str]:
+    """レイクにJPX形式Cの stq.pdf が存在する日(detailed-daily/{yyyy}/{mm}/{dd})。"""
+    return {
+        date
+        for date, prefix in day_dirs(lake, BUCKET, "detailed-daily/")
+        if lake.exists(BUCKET, f"{prefix}stq.pdf")
+    }
 
 
 def _is_valid_part(path: Path) -> bool:
@@ -92,26 +86,26 @@ def recent_dates(today: datetime.date, days: int) -> set[str]:
     return {(today - datetime.timedelta(days=i)).isoformat() for i in range(days + 1)}
 
 
-def dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """保証枠・バックログを合わせた全対象日(参考・テスト用)。実際のフローは
     recent_dates_to_load / backlog_dates_to_load を別タスクとして使う。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) | (on_disk & recent_dates(today, lookback)))
 
 
-def recent_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def recent_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """保証枠: 直近lookback日のうち、レイクにはあるがlandingにまだ無い日。
     サイズは常にlookback+1日以下で、dbt buildより前に必ず完了させたい。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) & recent_dates(today, lookback))
 
 
-def backlog_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+def backlog_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
     """バックログ: 直近lookback日より前で、レイクにはあるがlandingにまだ無い日。
     件数は不定・大きくなりうるため、dbt build/レポート/Slack通知より後に処理する。"""
-    on_disk = disk_dates(lake_root)
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) - recent_dates(today, lookback))
 
@@ -142,17 +136,18 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def _pdf_path(lake_root: Path, date: str) -> Path:
+def _pdf_key(date: str) -> str:
     yyyy, mm, dd = date.split("-")
-    return lake_root / "jpx-daily-pdf-dl" / "raw" / "detailed-daily" / yyyy / mm / dd / "stq.pdf"
+    return f"detailed-daily/{yyyy}/{mm}/{dd}/stq.pdf"
 
 
-def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
+def load_one(lake: Lake, landing_root: Path, date: str) -> int:
     """1日ぶんを処理し、landing.jpx_stq_words / landing.jpx_stq_facts へ書く。
 
     戻り値は書き出したレコード数(jpx_stq_facts、銘柄数)。
     """
-    words = list(jpx_stq_pdf.iter_words(_pdf_path(lake_root, date)))
+    with lake.local_path(BUCKET, _pdf_key(date)) as pdf_path:
+        words = list(jpx_stq_pdf.iter_words(pdf_path))
 
     words_tbl = pa.table(
         {
@@ -181,10 +176,10 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
 _Logger = logging.Logger | logging.LoggerAdapter[logging.Logger]
 
 
-def _load_dates(dates: list[str], lake_root: Path, landing_root: Path, logger: _Logger) -> dict[str, int]:
+def _load_dates(dates: list[str], lake: Lake, landing_root: Path, logger: _Logger) -> dict[str, int]:
     total = 0
     for date in dates:
-        rows = load_one(lake_root, landing_root, date)
+        rows = load_one(lake, landing_root, date)
         total += rows
         logger.info(f"  {date}: {rows} 銘柄")
     return {"dates": len(dates), "rows": total}
@@ -196,13 +191,13 @@ def load_jpx_stq_prices_recent() -> dict[str, int]:
     (保証枠)を最新化する。サイズが小さく抑えられているため、dbt buildより前に
     必ず実行する(daily_transform.py参照)。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = recent_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"jpx_stq 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = recent_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"jpx_stq 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)
 
 
 @task
@@ -211,10 +206,10 @@ def load_jpx_stq_prices_backlog() -> dict[str, int]:
     前のバックログを最新化する。件数が不定・大きくなりうるため、dbt build/
     レポート/Slack通知より後に実行する(daily_transform.py参照)。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = backlog_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"jpx_stq 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = backlog_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"jpx_stq 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)
