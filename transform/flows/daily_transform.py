@@ -50,6 +50,7 @@ from pathlib import Path
 from prefect import flow, get_run_logger, task
 
 from flows.lake_ir_index import enable_run_cache as enable_ir_docs_run_cache
+from flows.lake_store import lake_backend
 from flows.load_edinet import load_edinet_csv_facts_backlog, load_edinet_csv_facts_recent
 from flows.load_ir_disclosure_forecast_revision import (
     load_ir_disclosure_forecast_revision_backlog,
@@ -245,9 +246,16 @@ def notify_test_violations() -> None:
     logger.info(f"テスト違反のSlack通知を送信しました({len(violations)}件のテスト)")
 
 
+def require_supported_backend() -> None:
+    """s3 は取り込み側の対応が済むまで使えない。fs を混ぜて読まないよう、何もせず止める(#218)。"""
+    if lake_backend() != "fs":
+        raise RuntimeError("LAKE_BACKEND=s3 はまだ使えない(取り込みが未対応、finance-dwh #218)")
+
+
 @flow(name="finance-dwh-daily-transform")
 def daily_transform() -> str:
     logger = get_run_logger()
+    require_supported_backend()
     ensure_data_dirs()
     # ir-disclosure-dlの書類一覧を、このフローの間は1回だけ読む(flows/lake_ir_index.py参照)
     enable_ir_docs_run_cache()
