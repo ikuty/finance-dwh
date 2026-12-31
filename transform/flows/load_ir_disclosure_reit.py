@@ -42,7 +42,8 @@ from prefect import get_run_logger, task
 import ir_disclosure_kessan_facts as kessan_facts_stage
 import ir_disclosure_reit_ixbrl as ixbrl_stage
 from flows.ir_kind import is_reit_ixbrl_url
-from flows.lake_ir_index import IrDocs, load_ir_docs
+from flows.lake_ir_index import BUCKET, IrDocs, day_docs, key_prefix, load_ir_docs
+from flows.lake_store import Lake, open_lake, read_text
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
@@ -83,14 +84,6 @@ def _is_reit_ixbrl_meta(meta: dict[str, Any]) -> bool:
     REIT(`re`)のものがREIT(load_ir_disclosure_kessan._is_kessan_tanshin_metaの判定と対になる、
     詳細はそちら参照)。"""
     return meta.get("disclosure_kind") == "kessan_tanshin" and is_reit_ixbrl_url(meta.get("ixbrl_url"))
-
-
-def _is_reit_ixbrl_json(path: Path) -> bool:
-    try:
-        meta = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    return isinstance(meta, dict) and _is_reit_ixbrl_meta(meta)
 
 
 def _is_valid_part(path: Path) -> bool:
@@ -137,10 +130,10 @@ def resolve_period_end(html: str, title: str, file_date: str) -> str | None:
     return ixbrl_stage.parse_current_period_end(html) or compute_reit_period_end(title, file_date)
 
 
-def disk_dates(lake_root: Path, docs: IrDocs | None = None) -> set[str]:
+def disk_dates(lake: Lake, docs: IrDocs | None = None) -> set[str]:
     """レイクにir-disclosure-dlのREIT決算短信iXBRLメタデータJSONが存在する日。
     レイクの書類一覧はlake_ir_index.load_ir_docs(レイクの目録があれば目録)から得る。"""
-    docs = docs or load_ir_docs(lake_root)
+    docs = docs or load_ir_docs(lake)
     return {d.date for d in docs.docs if _is_reit_ixbrl_meta(d.meta)}
 
 
@@ -159,14 +152,14 @@ def recent_dates(today: datetime.date, days: int) -> set[str]:
     return {(today - datetime.timedelta(days=i)).isoformat() for i in range(days + 1)}
 
 
-def recent_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
-    on_disk = disk_dates(lake_root)
+def recent_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) & recent_dates(today, lookback))
 
 
-def backlog_dates_to_load(lake_root: Path, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
-    on_disk = disk_dates(lake_root)
+def backlog_dates_to_load(lake: Lake, landing_root: Path, today: datetime.date, lookback: int) -> list[str]:
+    on_disk = disk_dates(lake)
     done = landing_logged_dates(landing_root)
     return sorted((on_disk - done) - recent_dates(today, lookback))
 
@@ -190,34 +183,24 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def _day_dir(lake_root: Path, date: str) -> Path:
-    yyyy, mm, dd = date.split("-")
-    return lake_root / "ir-disclosure-dl" / "raw" / yyyy / mm / dd
-
-
-def _reit_ixbrl_paths(lake_root: Path, date: str) -> list[tuple[Path, dict[str, str]]]:
-    """対象日のREIT iXBRLファイルパスと、対応するメタデータJSONの中身を返す。
-    iXBRLのファイル名はPDFと異なる(JPX側の別の内部文書ID、ixbrl_urlの末尾)ため、
-    pdf_pathのwith_suffix(".json")と同じ要領では求められない。"""
-    out: list[tuple[Path, dict[str, str]]] = []
-    for json_path in sorted(_day_dir(lake_root, date).glob("*/*.json")):
-        if not _is_reit_ixbrl_json(json_path):
+def _reit_ixbrls(lake: Lake, date: str) -> list[tuple[str, dict[str, Any]]]:
+    """対象日のREIT iXBRLのキーと、対応するメタデータ。
+    iXBRLのファイル名はPDFと異なる(JPX側の別の内部文書ID、ixbrl_urlの末尾)。"""
+    out: list[tuple[str, dict[str, Any]]] = []
+    for d in day_docs(lake, date):
+        ixbrl_url = d.meta.get("ixbrl_url")
+        if not (_is_reit_ixbrl_meta(d.meta) and ixbrl_url):
             continue
-        meta = json.loads(json_path.read_text(encoding="utf-8"))
-        ixbrl_url = meta.get("ixbrl_url")
-        if not ixbrl_url:
-            continue
-        ixbrl_path = json_path.parent / ixbrl_url.rsplit("/", 1)[-1]
-        if not ixbrl_path.exists():
-            continue
-        out.append((ixbrl_path, meta))
+        name = ixbrl_url.rsplit("/", 1)[-1]
+        if name in d.files:
+            out.append((f"{key_prefix(d)}{name}", d.meta))
     return out
 
 
-def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
+def load_one(lake: Lake, landing_root: Path, date: str) -> int:
     """1日ぶんを処理し、landing.ir_disclosure_reit_ixbrl_factsへ書く。
     戻り値は処理したiXBRLファイル件数(ファクト行数ではない)。"""
-    paths = _reit_ixbrl_paths(lake_root, date)
+    paths = _reit_ixbrls(lake, date)
 
     file_dates: list[str] = []
     docids: list[str] = []
@@ -229,13 +212,13 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
     unit_refs: list[str | None] = []
     value_nums: list[str | None] = []
 
-    for ixbrl_path, meta in paths:
+    for key, meta in paths:
         # iXBRLファイル名自体はJPX側のXBRL文書ID(PDFのdocidとは別の番号体系)なので、
         # そのままdocidとして使う(ir_disclosure_kessan_tanshinのdocidとは異なる識別子
         # 空間になるが、REIT側はedinet_code×period単位で結合する設計のため問題ない)。
-        docid = ixbrl_path.with_suffix("").name
+        docid = Path(key).stem
         title = meta.get("jpx_title") or ""
-        html = ixbrl_path.read_text(encoding="utf-8", errors="ignore")
+        html = read_text(lake, BUCKET, key, errors="ignore")
         period_end = resolve_period_end(html, title, date)
         facts = ixbrl_stage.parse_facts(html)
         for fact in facts:
@@ -268,10 +251,10 @@ def load_one(lake_root: Path, landing_root: Path, date: str) -> int:
 _Logger = logging.Logger | logging.LoggerAdapter[logging.Logger]
 
 
-def _load_dates(dates: list[str], lake_root: Path, landing_root: Path, logger: _Logger) -> dict[str, int]:
+def _load_dates(dates: list[str], lake: Lake, landing_root: Path, logger: _Logger) -> dict[str, int]:
     total = 0
     for date in dates:
-        rows = load_one(lake_root, landing_root, date)
+        rows = load_one(lake, landing_root, date)
         total += rows
         logger.info(f"  {date}: {rows} 件")
     return {"dates": len(dates), "rows": total}
@@ -282,13 +265,13 @@ def load_ir_disclosure_reit_recent() -> dict[str, int]:
     """landing/ir_disclosure_reit_ixbrl_factsのうち、直近LOOKBACK_DAYS日分
     (保証枠)を最新化する。dbt buildより前に実行する。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = recent_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"ir_disclosure_reit_ixbrl 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = recent_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"ir_disclosure_reit_ixbrl 取り込み対象(直近{LOOKBACK_DAYS}日): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)
 
 
 @task
@@ -296,10 +279,10 @@ def load_ir_disclosure_reit_backlog() -> dict[str, int]:
     """landing/ir_disclosure_reit_ixbrl_factsのうち、直近LOOKBACK_DAYS日より前の
     バックログを最新化する。dbt build/レポート/Slack通知より後に実行する。"""
     logger = get_run_logger()
-    lake_root = Path(LAKE_ROOT)
-    landing_root = Path(LANDING_ROOT)
-    today = datetime.datetime.now(JST).date()
-    dates = backlog_dates_to_load(lake_root, landing_root, today, LOOKBACK_DAYS)
-    head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
-    logger.info(f"ir_disclosure_reit_ixbrl 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
-    return _load_dates(dates, lake_root, landing_root, logger)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        landing_root = Path(LANDING_ROOT)
+        today = datetime.datetime.now(JST).date()
+        dates = backlog_dates_to_load(lake, landing_root, today, LOOKBACK_DAYS)
+        head = ", ".join(dates[:3]) + (" ..." if len(dates) > 3 else "")
+        logger.info(f"ir_disclosure_reit_ixbrl 取り込み対象(バックログ): {len(dates)} 日 [{head}]")
+        return _load_dates(dates, lake, landing_root, logger)

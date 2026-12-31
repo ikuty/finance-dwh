@@ -27,10 +27,13 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import ir_disclosure_kessan_facts as facts_stage
 import pyarrow as pa
+from flows.lake_ir_index import day_docs
+from flows.lake_store import Lake, open_lake
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
@@ -70,21 +73,13 @@ def _atomic_write_parquet(tbl: pa.Table, out_dir: Path) -> None:
         os.close(dir_fd)
 
 
-def _load_meta(lake_root: Path, date: str) -> dict[str, dict[str, str]]:
-    """対象日のメタデータJSONを docid -> 中身 で返す。"""
-    yyyy, mm, dd = date.split("-")
-    day = lake_root / "ir-disclosure-dl" / "raw" / yyyy / mm / dd
-    out: dict[str, dict[str, str]] = {}
-    for json_path in day.glob("*/*.json"):
-        try:
-            out[json_path.stem] = json.loads(json_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-    return out
+def _load_meta(lake: Lake, date: str) -> dict[str, dict[str, Any]]:
+    """対象日のメタデータを docid -> 中身 で返す。"""
+    return {d.docid: d.meta for d in day_docs(lake, date)}
 
 
 def reextract_date(
-    landing_root: Path, lake_root: Path, date: str, dry_run: bool = False, force: bool = False
+    landing_root: Path, lake: Lake, date: str, dry_run: bool = False, force: bool = False
 ) -> Counter[str]:
     """1日ぶんを再抽出する。統計(docs/skipped/no_meta/changed_docs/changed:<列名>)を返す。"""
     stats: Counter[str] = Counter()
@@ -102,7 +97,7 @@ def reextract_date(
 
     old_by_docid = {str(r["docid"]): r for r in old_rows}
     texts = {str(r["docid"]): r["text"] or "" for r in _read_parquet(text_path)}
-    metas = _load_meta(lake_root, date)
+    metas = _load_meta(lake, date)
 
     new_rows: list[dict[str, str | None]] = []
     for docid, old in old_by_docid.items():
@@ -156,17 +151,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--to-date", help="この日付以前だけ処理する(YYYY-MM-DD)")
     args = ap.parse_args(argv)
 
-    landing_root, lake_root = Path(LANDING_ROOT), Path(LAKE_ROOT)
+    landing_root = Path(LANDING_ROOT)
     dates = [
         d for d in landing_dates(landing_root)
         if (not args.from_date or d >= args.from_date) and (not args.to_date or d <= args.to_date)
     ]
     total: Counter[str] = Counter()
     started = datetime.datetime.now()
-    for i, date in enumerate(dates, 1):
-        total += reextract_date(landing_root, lake_root, date, dry_run=args.dry_run, force=args.force)
-        if i % 100 == 0:
-            print(f"  {i}/{len(dates)} 日処理 ({datetime.datetime.now() - started})", flush=True)
+    with open_lake(Path(LAKE_ROOT)) as lake:
+        for i, date in enumerate(dates, 1):
+            total += reextract_date(landing_root, lake, date, dry_run=args.dry_run, force=args.force)
+            if i % 100 == 0:
+                print(f"  {i}/{len(dates)} 日処理 ({datetime.datetime.now() - started})", flush=True)
     print(f"対象 {len(dates)} 日 dry_run={args.dry_run}")
     for k in sorted(total):
         print(f"  {k}: {total[k]}")

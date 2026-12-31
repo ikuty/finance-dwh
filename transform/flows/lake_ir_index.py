@@ -35,9 +35,12 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from flows.lake_store import FsLake, Lake, S3Lake
+
 MANIFEST_BUILT_FILENAME = "_built.json"
 DOCID_INDEX_DIRNAME = "_docid_index"
 DOCID_INDEX_VERSION = 1
+BUCKET = "ir-disclosure"
 
 
 @dataclass(frozen=True)
@@ -58,7 +61,7 @@ class IrDoc:
 @dataclass(frozen=True)
 class IrDocs:
     docs: list[IrDoc]
-    source: str  # "manifest" / "manifest+scan(N日)" / "scan"
+    source: str  # "manifest" / "manifest+scan(N日)" / "scan" / "records"(s3の実行記録)
 
 
 def _raw_root(lake_root: Path) -> Path:
@@ -152,10 +155,63 @@ def read_manifest(lake_root: Path) -> list[IrDoc] | None:
     return list(latest.values())
 
 
+# --- s3(実行記録)から作る書類一覧 -----------------------------------------------------------
+
+
+def key_prefix(doc: IrDoc) -> str:
+    """その書類のファイルがあるディレクトリ(バケット内のキーの前半)。"""
+    yyyy, mm, dd = doc.date.split("-")
+    return f"{yyyy}/{mm}/{dd}/{doc.edinet_code}/"
+
+
+def _docs_from_records(lake: S3Lake, prefix: str = "") -> list[IrDoc]:
+    """実行記録から書類一覧を作る。メタデータは PDF の記録の writer_meta を使い、無ければ
+    (移行した PDF の無い書類など)メタデータJSONを読む。JSON を置かなくなっても(移行計画D6)、
+    writer_meta から書類が分かる。"""
+    dirs: dict[str, dict[str, dict[str, Any] | None]] = {}
+    for record in lake.records(BUCKET, prefix):
+        directory, _, name = record.key.rpartition("/")
+        dirs.setdefault(directory, {})[name] = record.writer_meta
+    out: list[IrDoc] = []
+    for directory, names in dirs.items():
+        parts = directory.split("/")
+        if len(parts) != 4:
+            continue
+        date, edinet_code = "-".join(parts[:3]), parts[3]
+        docids = {n.removesuffix(".json") for n in names if n.endswith(".json")}
+        docids |= {n.removesuffix(".pdf") for n, m in names.items() if n.endswith(".pdf") and m is not None}
+        for docid in sorted(docids, key=lambda d: f"{d}.json"):
+            meta: Any = names.get(f"{docid}.pdf")
+            if meta is None:
+                try:
+                    meta = json.loads(lake.read(BUCKET, f"{directory}/{docid}.json"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+            if not isinstance(meta, dict):
+                continue
+            files = {f"{docid}.json"} & names.keys()
+            if f"{docid}.pdf" in names:
+                files.add(f"{docid}.pdf")
+            ixbrl_url = meta.get("ixbrl_url")
+            if isinstance(ixbrl_url, str) and ixbrl_url and ixbrl_url.rsplit("/", 1)[-1] in names:
+                files.add(ixbrl_url.rsplit("/", 1)[-1])
+            out.append(IrDoc(date, edinet_code, docid, meta, frozenset(files)))
+    return out
+
+
+def day_docs(lake: Lake, date: str) -> list[IrDoc]:
+    """1日ぶんの書類を (edinet_code, docid) の順で返す。fs では目録を使わず raw/ を読む。"""
+    yyyy, mm, dd = date.split("-")
+    if isinstance(lake, FsLake):
+        return scan_day(_raw_root(lake.root) / yyyy / mm / dd, date)
+    assert isinstance(lake, S3Lake)
+    return _docs_from_records(lake, f"{yyyy}/{mm}/{dd}/")
+
+
 # 日次フロー1回の間だけ使う書類一覧の控え(enable_run_cache)。決算短信・業績予想修正・REITの
 # 直近分・バックログの計6回の判定で、レイクを読むのを1回にする(目録が無く全件走査になるときに効く)。
 # レイクのジョブは変換より前に終わる(systemdのAfter=)ため、フローの間はレイクが変わらない前提。
-_run_cache: dict[Path, IrDocs] | None = None
+_run_cache: dict[object, IrDocs] | None = None
 
 
 def enable_run_cache() -> None:
@@ -168,15 +224,23 @@ def disable_run_cache() -> None:
     _run_cache = None
 
 
-def load_ir_docs(lake_root: Path) -> IrDocs:
-    """レイクの書類一覧。目録があれば目録(+目録に無い日付だけ走査)、無ければ全件走査。
-    enable_run_cache() の後は、同じ lake_root について最初の結果を使い回す。"""
-    if _run_cache is not None:
-        hit = _run_cache.get(lake_root)
-        if hit is None:
-            hit = _run_cache[lake_root] = _load_ir_docs(lake_root)
-        return hit
-    return _load_ir_docs(lake_root)
+def load_ir_docs(lake: Lake) -> IrDocs:
+    """レイクの書類一覧。fs は目録があれば目録(+目録に無い日付だけ走査)、無ければ全件走査。
+    s3 は実行記録から作る。enable_run_cache() の後は、同じレイクについて最初の結果を使い回す。"""
+    if _run_cache is None:
+        return _load(lake)
+    key: object = lake.root if isinstance(lake, FsLake) else lake
+    hit = _run_cache.get(key)
+    if hit is None:
+        hit = _run_cache[key] = _load(lake)
+    return hit
+
+
+def _load(lake: Lake) -> IrDocs:
+    if isinstance(lake, FsLake):
+        return _load_ir_docs(lake.root)
+    assert isinstance(lake, S3Lake)
+    return IrDocs(_docs_from_records(lake), "records")
 
 
 def _load_ir_docs(lake_root: Path) -> IrDocs:

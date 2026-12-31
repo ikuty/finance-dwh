@@ -30,7 +30,7 @@ from prefect import get_run_logger, task
 
 import mufg_corporate_actions as mca
 
-from flows.lake_store import Lake, day_dirs, open_lake
+from flows.lake_store import Lake, day_dirs, open_lake, read_text
 
 LAKE_ROOT = os.environ.get("LAKE_ROOT", "/lake")
 LANDING_ROOT = os.environ.get("LANDING_ROOT", "/data/landing")
@@ -119,9 +119,7 @@ def load_one_date(lake: Lake, landing_root: Path, date: str) -> dict[str, int]:
 
     counts: dict[str, int] = {}
     for fmt, (table_name, parse_fn, columns) in _PAGES.items():
-        raw = lake.read(BUCKET, f"{yyyy}/{mm}/{dd}/{fmt}.html")
-        # これまでの read_text と同じく、改行は LF にそろえる
-        html = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        html = read_text(lake, BUCKET, f"{yyyy}/{mm}/{dd}/{fmt}.html")
         records = parse_fn(html)
 
         data: dict[str, list[str]] = {col: [getattr(r, col) for r in records] for col in columns}

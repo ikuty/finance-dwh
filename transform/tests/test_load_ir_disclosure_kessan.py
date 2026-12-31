@@ -21,6 +21,7 @@ import pytest
 
 import ir_disclosure_kessan_pdf
 from flows import load_ir_disclosure_kessan as m
+from flows.lake_store import FsLake
 
 
 def make_kessan_pdf(
@@ -88,11 +89,11 @@ def test_disk_dates_requires_kessan_tanshin_metadata(tmp_path: Path) -> None:
     # forecast_revisionのみの日は対象外(決算短信本体のみ取り込む)
     make_kessan_pdf(tmp_path, "2026-09-02", "E00012", "doc2", disclosure_kind="forecast_revision")
 
-    assert m.disk_dates(tmp_path) == {"2026-09-01"}
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-09-01"}
 
 
 def test_disk_dates_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 def test_disk_dates_excludes_reit_ixbrl_metadata(tmp_path: Path) -> None:
@@ -101,7 +102,7 @@ def test_disk_dates_excludes_reit_ixbrl_metadata(tmp_path: Path) -> None:
     # 側の専用パイプラインで扱う)。
     make_kessan_pdf(tmp_path, "2026-09-03", "E24347", "doc3", ixbrl_url="https://example/ixbrl.htm")
 
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 def test_disk_dates_includes_business_company_with_ixbrl(tmp_path: Path) -> None:
@@ -112,14 +113,7 @@ def test_disk_dates_includes_business_company_with_ixbrl(tmp_path: Path) -> None
         ixbrl_url="https://www2.jpx.co.jp/disc/29140/081220261029558975_tse-qcedifsm-29140-ixbrl.htm",
     )
 
-    assert m.disk_dates(tmp_path) == {"2026-10-29"}
-
-
-def test_is_kessan_tanshin_json_rejects_reit_metadata(tmp_path: Path) -> None:
-    make_kessan_pdf(tmp_path, "2026-09-03", "E24347", "doc3", ixbrl_url="https://example/ixbrl.htm")
-    json_path = tmp_path / "ir-disclosure-dl" / "raw" / "2026" / "09" / "03" / "E24347" / "doc3.json"
-
-    assert m._is_kessan_tanshin_json(json_path) is False
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-10-29"}
 
 
 # --- landing_logged_dates / recent・backlog分割 (load_jpx_stqと同じロジックの流用確認) ---
@@ -141,8 +135,8 @@ def test_recent_and_backlog_dates_to_load_partition_disk_dates(tmp_path: Path) -
     make_landing_facts(landing, "2024-01-05", ["doc_2024-01-05"])
 
     today = datetime.date(2026, 9, 10)
-    recent = m.recent_dates_to_load(lake, landing, today, lookback=3)
-    backlog = m.backlog_dates_to_load(lake, landing, today, lookback=3)
+    recent = m.recent_dates_to_load(FsLake(lake), landing, today, lookback=3)
+    backlog = m.backlog_dates_to_load(FsLake(lake), landing, today, lookback=3)
 
     assert recent == ["2026-09-07", "2026-09-08", "2026-09-10"]
     assert backlog == []  # 2024-01-05は取り込み済み
@@ -159,7 +153,7 @@ def test_complete_dates_requires_all_lake_docids_in_landing(tmp_path: Path) -> N
     make_kessan_pdf(lake, "2024-10-08", "E00012", "docC")
     make_landing_facts(landing, "2024-10-08", ["docC", "docOld"])  # landingにレイクに無い分があってもよい
 
-    assert m.complete_dates(lake, landing) == {"2024-10-08"}
+    assert m.complete_dates(FsLake(lake), landing) == {"2024-10-08"}
 
 
 def test_backlog_dates_include_complete_partition_missing_a_lake_doc(tmp_path: Path) -> None:
@@ -169,8 +163,8 @@ def test_backlog_dates_include_complete_partition_missing_a_lake_doc(tmp_path: P
     make_landing_facts(landing, "2024-10-07", ["docA"])
     today = datetime.date(2026, 11, 14)
 
-    assert m.backlog_dates_to_load(lake, landing, today, lookback=7) == ["2024-10-07"]
-    assert m.recent_dates_to_load(lake, landing, today, lookback=7) == []
+    assert m.backlog_dates_to_load(FsLake(lake), landing, today, lookback=7) == ["2024-10-07"]
+    assert m.recent_dates_to_load(FsLake(lake), landing, today, lookback=7) == []
 
 
 def test_recent_dates_include_partition_missing_a_lake_doc(tmp_path: Path) -> None:
@@ -179,7 +173,7 @@ def test_recent_dates_include_partition_missing_a_lake_doc(tmp_path: Path) -> No
     make_kessan_pdf(lake, "2026-11-12", "E37911", "docB")
     make_landing_facts(landing, "2026-11-12", ["docA"])
 
-    assert m.recent_dates_to_load(lake, landing, datetime.date(2026, 11, 14), lookback=7) == ["2026-11-12"]
+    assert m.recent_dates_to_load(FsLake(lake), landing, datetime.date(2026, 11, 14), lookback=7) == ["2026-11-12"]
 
 
 def test_complete_dates_treats_unreadable_partition_as_incomplete(tmp_path: Path) -> None:
@@ -189,7 +183,7 @@ def test_complete_dates_treats_unreadable_partition_as_incomplete(tmp_path: Path
     corrupt_dir.mkdir(parents=True)
     (corrupt_dir / "part.parquet").write_bytes(b"not parquet")
 
-    assert m.complete_dates(lake, landing) == set()
+    assert m.complete_dates(FsLake(lake), landing) == set()
 
 
 def test_lake_docids_ignores_reit_other_kinds_and_json_without_pdf(tmp_path: Path) -> None:
@@ -203,7 +197,7 @@ def test_lake_docids_ignores_reit_other_kinds_and_json_without_pdf(tmp_path: Pat
     no_pdf = make_kessan_pdf(lake, "2026-09-01", "E00014", "docNoPdf")
     no_pdf.unlink()
 
-    assert m.lake_docids_by_date(lake) == {"2026-09-01": {"docBiz"}}
+    assert m.lake_docids_by_date(FsLake(lake)) == {"2026-09-01": {"docBiz"}}
 
 
 def test_date_with_only_non_pdf_metadata_is_complete_once_partition_exists(tmp_path: Path) -> None:
@@ -211,7 +205,7 @@ def test_date_with_only_non_pdf_metadata_is_complete_once_partition_exists(tmp_p
     make_kessan_pdf(lake, "2026-09-01", "E00014", "docNoPdf").unlink()
     make_landing_facts(landing, "2026-09-01", [])
 
-    assert m.complete_dates(lake, landing) == {"2026-09-01"}
+    assert m.complete_dates(FsLake(lake), landing) == {"2026-09-01"}
 
 
 def test_load_one_catches_up_documents_added_to_lake_after_ingest(
@@ -220,16 +214,16 @@ def test_load_one_catches_up_documents_added_to_lake_after_ingest(
     lake, landing = tmp_path / "lake", tmp_path / "landing"
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda path: "ダミー本文")
     make_kessan_pdf(lake, "2024-10-07", "E00012", "docA")
-    m.load_one(lake, landing, "2024-10-07")
-    assert m.complete_dates(lake, landing) == {"2024-10-07"}
+    m.load_one(FsLake(lake), landing, "2024-10-07")
+    assert m.complete_dates(FsLake(lake), landing) == {"2024-10-07"}
 
     make_kessan_pdf(lake, "2024-10-07", "E37911", "docB")  # バックフィルの昇格で後から増える
-    assert m.complete_dates(lake, landing) == set()
-    assert m.backlog_dates_to_load(lake, landing, datetime.date(2026, 11, 14), lookback=7) == ["2024-10-07"]
+    assert m.complete_dates(FsLake(lake), landing) == set()
+    assert m.backlog_dates_to_load(FsLake(lake), landing, datetime.date(2026, 11, 14), lookback=7) == ["2024-10-07"]
 
-    m.load_one(lake, landing, "2024-10-07")
-    assert m.complete_dates(lake, landing) == {"2024-10-07"}
-    assert m.backlog_dates_to_load(lake, landing, datetime.date(2026, 11, 14), lookback=7) == []
+    m.load_one(FsLake(lake), landing, "2024-10-07")
+    assert m.complete_dates(FsLake(lake), landing) == {"2024-10-07"}
+    assert m.backlog_dates_to_load(FsLake(lake), landing, datetime.date(2026, 11, 14), lookback=7) == []
     facts_out = landing / "ir_disclosure_kessan_facts" / "file_date=2024-10-07" / "part.parquet"
     assert {r[parquet_columns(facts_out).index("docid")] for r in parquet_rows(facts_out)} == {"docA", "docB"}
 
@@ -250,7 +244,7 @@ def test_load_one_writes_text_and_facts_with_loaded_at(
 
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", fake_extract_text)
 
-    n = m.load_one(lake, landing, "2026-09-10")
+    n = m.load_one(FsLake(lake), landing, "2026-09-10")
 
     assert n == 1
     text_out = landing / "ir_disclosure_kessan_text" / "file_date=2026-09-10" / "part.parquet"
@@ -287,7 +281,7 @@ def test_load_one_no_kessan_pdfs_produces_zero_row_parquets(tmp_path: Path) -> N
     landing = tmp_path / "landing"
     (lake / "ir-disclosure-dl" / "raw" / "2026" / "09" / "11").mkdir(parents=True)
 
-    n = m.load_one(lake, landing, "2026-09-11")
+    n = m.load_one(FsLake(lake), landing, "2026-09-11")
 
     assert n == 0
     facts_out = landing / "ir_disclosure_kessan_facts" / "file_date=2026-09-11" / "part.parquet"
@@ -318,7 +312,7 @@ def test_load_one_routes_correction_title_via_real_classify(
     (dest_dir / "docXYZ.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setattr(ir_disclosure_kessan_pdf, "extract_text", lambda path: "自由記述の訂正notice本文")
 
-    n = m.load_one(lake, landing, "2026-09-12")
+    n = m.load_one(FsLake(lake), landing, "2026-09-12")
 
     assert n == 1
     facts_out = landing / "ir_disclosure_kessan_facts" / "file_date=2026-09-12" / "part.parquet"
@@ -334,14 +328,14 @@ def test_load_one_routes_correction_title_via_real_classify(
 def test_load_dates_stops_at_time_budget_and_reports_remaining(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     loaded: list[str] = []
 
-    def fake_load_one(lake: Path, landing: Path, d: str) -> int:
+    def fake_load_one(lake: FsLake, landing: Path, d: str) -> int:
         loaded.append(d)
         return 2
 
     monkeypatch.setattr(m, "load_one", fake_load_one)
     ticks = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])  # 開始, 各日の判定前
     result = m._load_dates(
-        ["d3", "d2", "d1", "d0"], tmp_path, tmp_path, logging.getLogger("t"), time_budget_seconds=2.5, clock=lambda: next(ticks)
+        ["d3", "d2", "d1", "d0"], FsLake(tmp_path), tmp_path, logging.getLogger("t"), time_budget_seconds=2.5, clock=lambda: next(ticks)
     )
     assert loaded == ["d3", "d2"]  # 先頭(新しい日付)から、予算超過前の日まで
     assert result == {"dates": 2, "rows": 4, "remaining": 2}
@@ -349,5 +343,5 @@ def test_load_dates_stops_at_time_budget_and_reports_remaining(tmp_path: Path, m
 
 def test_load_dates_without_budget_loads_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "load_one", lambda lake, landing, d: 1)
-    result = m._load_dates(["a", "b"], tmp_path, tmp_path, logging.getLogger("t"))
+    result = m._load_dates(["a", "b"], FsLake(tmp_path), tmp_path, logging.getLogger("t"))
     assert result == {"dates": 2, "rows": 2, "remaining": 0}
