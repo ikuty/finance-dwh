@@ -12,6 +12,7 @@ from pathlib import Path
 import duckdb
 
 from flows import load_ir_disclosure_reit as m
+from flows.lake_store import FsLake
 
 _SAMPLE_IXBRL = (
     '<ix:nonFraction name="tse-re-t:NetIncomePerUnitREIT" '
@@ -84,14 +85,14 @@ def parquet_columns(path: Path) -> list[str]:
         con.close()
 
 
-# --- disk_dates / _is_reit_ixbrl_json -----------------------------------------------------
+# --- disk_dates / _is_reit_ixbrl_meta -----------------------------------------------------
 
 
 def test_disk_dates_requires_ixbrl_url(tmp_path: Path) -> None:
     make_reit_ixbrl(tmp_path, "2026-09-17", "E24347", "pdf1", "ixbrl1")
     make_non_reit_pdf(tmp_path, "2026-09-18", "E00012", "doc2")
 
-    assert m.disk_dates(tmp_path) == {"2026-09-17"}
+    assert m.disk_dates(FsLake(tmp_path)) == {"2026-09-17"}
 
 
 def test_is_reit_ixbrl_json_rejects_business_company_ixbrl(tmp_path: Path) -> None:
@@ -102,18 +103,18 @@ def test_is_reit_ixbrl_json_rejects_business_company_ixbrl(tmp_path: Path) -> No
     meta["ixbrl_url"] = "https://www2.jpx.co.jp/disc/29140/x_tse-qcedifsm-29140-ixbrl.htm"
     json_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
-    assert m._is_reit_ixbrl_json(json_path) is False
+    assert m._is_reit_ixbrl_meta(json.loads(json_path.read_text(encoding="utf-8"))) is False
 
 
 def test_is_reit_ixbrl_json_rejects_non_reit_metadata(tmp_path: Path) -> None:
     make_non_reit_pdf(tmp_path, "2026-09-18", "E00012", "doc2")
     json_path = tmp_path / "ir-disclosure-dl" / "raw" / "2026" / "09" / "18" / "E00012" / "doc2.json"
 
-    assert m._is_reit_ixbrl_json(json_path) is False
+    assert m._is_reit_ixbrl_meta(json.loads(json_path.read_text(encoding="utf-8"))) is False
 
 
 def test_disk_dates_empty_when_no_lake(tmp_path: Path) -> None:
-    assert m.disk_dates(tmp_path) == set()
+    assert m.disk_dates(FsLake(tmp_path)) == set()
 
 
 # --- landing_logged_dates / recent・backlog分割 ---------------------------------------------
@@ -137,8 +138,8 @@ def test_recent_and_backlog_dates_to_load_partition_disk_dates(tmp_path: Path) -
     (done_dir / "part.parquet").write_bytes(b"x")
 
     today = datetime.date(2026, 9, 10)
-    recent = m.recent_dates_to_load(lake, landing, today, lookback=3)
-    backlog = m.backlog_dates_to_load(lake, landing, today, lookback=3)
+    recent = m.recent_dates_to_load(FsLake(lake), landing, today, lookback=3)
+    backlog = m.backlog_dates_to_load(FsLake(lake), landing, today, lookback=3)
 
     assert recent == ["2026-09-07", "2026-09-08", "2026-09-10"]
     assert backlog == []  # 2024-01-05は取り込み済み
@@ -152,7 +153,7 @@ def test_load_one_writes_melted_facts(tmp_path: Path) -> None:
     landing = tmp_path / "landing"
     make_reit_ixbrl(lake, "2026-09-17", "E24347", "pdf1", "ixbrl1")
 
-    n = m.load_one(lake, landing, "2026-09-17")
+    n = m.load_one(FsLake(lake), landing, "2026-09-17")
 
     assert n == 1
     out = landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2026-09-17" / "part.parquet"
@@ -181,7 +182,7 @@ def test_load_one_no_reit_docs_produces_zero_row_parquet(tmp_path: Path) -> None
     landing = tmp_path / "landing"
     (lake / "ir-disclosure-dl" / "raw" / "2026" / "09" / "18").mkdir(parents=True)
 
-    n = m.load_one(lake, landing, "2026-09-18")
+    n = m.load_one(FsLake(lake), landing, "2026-09-18")
 
     assert n == 0
     out = landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2026-09-18" / "part.parquet"
@@ -194,7 +195,7 @@ def test_load_one_skips_non_reit_metadata_in_same_day(tmp_path: Path) -> None:
     make_reit_ixbrl(lake, "2026-09-17", "E24347", "pdf1", "ixbrl1")
     make_non_reit_pdf(lake, "2026-09-17", "E00012", "doc2")
 
-    n = m.load_one(lake, landing, "2026-09-17")
+    n = m.load_one(FsLake(lake), landing, "2026-09-17")
 
     assert n == 1  # 事業会社向け(ixbrl_url無し)はカウントされない
 
@@ -245,7 +246,7 @@ def test_load_one_interim_tanshin_gets_period_end_six_months_before_fiscal_year_
         meta = json.loads(json_path.read_text(encoding="utf-8"))
         meta["jpx_title"] = title
         json_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    m.load_one(lake, landing, "2024-02-21")
+    m.load_one(FsLake(lake), landing, "2024-02-21")
     rows = parquet_rows(landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2024-02-21" / "part.parquet")
     by_doc = {str(r[1]).split("_")[0]: r[4] for r in rows}
     assert by_doc == {"xa": "2023-06-30", "xb": "2023-12-31"}
@@ -261,18 +262,18 @@ def test_reextract_finds_only_dates_whose_stored_period_end_differs(tmp_path: Pa
     meta["jpx_title"] = "2025年2期 決算短信（ＲＥＩＴ）"
     j.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     make_reit_ixbrl(lake, "2024-02-22", "E24347", "pb", "xb")
-    m.load_one(lake, landing, "2024-02-22")
+    m.load_one(FsLake(lake), landing, "2024-02-22")
     # 2024-02-21は旧実装相当（期末日NULL）で書く
-    m.load_one(lake, landing, "2024-02-21")
+    m.load_one(FsLake(lake), landing, "2024-02-21")
     part = landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2024-02-21" / "part.parquet"
     con = duckdb.connect()
     con.execute(f"COPY (SELECT * REPLACE (CAST(NULL AS VARCHAR) AS period_end) FROM read_parquet('{part.as_posix()}', hive_partitioning=false)) TO '{part.as_posix()}.new' (FORMAT PARQUET)")
     con.close()
     part.with_name("part.parquet.new").replace(part)
-    assert r.dates_needing_update(lake, landing) == ["2024-02-21"]
-    assert r.summarize(lake, landing, ["2024-02-21"]) == (1, 0, 0)
-    m.load_one(lake, landing, "2024-02-21")
-    assert r.dates_needing_update(lake, landing) == []
+    assert r.dates_needing_update(FsLake(lake), landing) == ["2024-02-21"]
+    assert r.summarize(FsLake(lake), landing, ["2024-02-21"]) == (1, 0, 0)
+    m.load_one(FsLake(lake), landing, "2024-02-21")
+    assert r.dates_needing_update(FsLake(lake), landing) == []
 
 
 def test_compute_reit_period_end_corrects_year_typo_in_title() -> None:
@@ -301,6 +302,6 @@ def test_load_one_prefers_period_end_from_ixbrl_context_over_title(tmp_path: Pat
     meta = json.loads(j.read_text(encoding="utf-8"))
     meta["jpx_title"] = "2026年1月期 中間決算短信（ＲＥＩＴ）"  # タイトルからは2025-07-31になる
     j.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    m.load_one(lake, landing, "2025-11-17")
+    m.load_one(FsLake(lake), landing, "2025-11-17")
     rows = parquet_rows(landing / "ir_disclosure_reit_ixbrl_facts" / "file_date=2025-11-17" / "part.parquet")
     assert {r[4] for r in rows} == {"2025-09-30"}

@@ -201,6 +201,15 @@ class S3Lake:
             None if members is None else json.loads(members),
         )
 
+    def records(self, bucket: str, prefix: str = "") -> Iterator[LakeRecord]:
+        """prefix の下のオブジェクトの記録をキー順に返す。"""
+        _check_prefix(prefix)
+        query = "SELECT key FROM objects WHERE bucket = ? AND key >= ? AND key < ? ORDER BY key"
+        for (key,) in self.db.execute(query, (bucket, prefix, prefix + "\U0010ffff")).fetchall():
+            record = self.record(bucket, key)
+            assert record is not None
+            yield record
+
     def children(self, bucket: str, prefix: str = "") -> list[str]:
         _check_prefix(prefix)
         names: list[str] = []
@@ -255,6 +264,12 @@ def s3_client(env: Mapping[str, str]) -> S3Client:
         config=Config(s3={"addressing_style": "path"}, retries={"mode": "standard", "max_attempts": 5}),
     )
     return cast(S3Client, client)
+
+
+def read_text(lake: Lake, bucket: str, key: str, errors: str = "strict") -> str:
+    """UTF-8 の原本を、Path.read_text と同じく改行を LF にそろえて読む。"""
+    text = lake.read(bucket, key).decode("utf-8", errors=errors)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def day_dirs(lake: Lake, bucket: str, prefix: str = "") -> Iterator[tuple[str, str]]:
