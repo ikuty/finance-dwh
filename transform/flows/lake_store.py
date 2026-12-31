@@ -223,7 +223,11 @@ class S3Lake:
         record = self.record(bucket, key)
         if record is None:
             raise FileNotFoundError(f"{bucket}/{key}")
-        data = self._get(bucket, key)
+        # 通信の失敗(OSError)を、呼ぶ側の「壊れたファイルは読み飛ばす」に巻き込ませない。
+        try:
+            data = self._get(bucket, key)
+        except OSError as e:
+            raise LakeError(f"取得できない: {bucket}/{key} ({e})") from e
         if hashlib.sha256(data).hexdigest() != record.sha256:
             raise LakeError(f"中身が実行記録と違う: {bucket}/{key}")
         return data
