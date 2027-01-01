@@ -30,7 +30,10 @@ git 履歴（`afc45c7`〜`5ea9b52`）に残る。
 | `fs`（既定） | 上の read-only bind mount |
 | `s3` | レイク専用サーバー（ikutylake）の RustFS。原本の一覧は、バケット `lake-runs` の実行記録から毎回作る（`flows/lake_store.py`）。dbt が直接読む原本だけは `/data/lake_mirror` に写し、モデルは変えずに読む（`flows/lake_mirror.py`） |
 
-`s3` には、ikutylake の当日の取り込みが終わるのを待つ処理がまだ無い。戻すときは `.env` を `fs` にする。
+`s3` の日次フローは、最初に ikutylake の今日の完了の印（`lake-runs/_status/{日本時間の日付}.json`、lake-check が置く）を
+30秒おきに確かめる（`flows/wait_for_lake.py`）。期限（`LAKE_WAIT_DEADLINE`、既定 05:00 JST）を過ぎたら揃っている分だけで
+進め、Slack と実行レポートに「レイク未完了」と出す。手動実行で長く待たないように、待つのは長くても1時間。
+戻すときは `.env` を `fs` にする。
 
 ## 層
 
