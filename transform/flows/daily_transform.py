@@ -3,7 +3,7 @@
 Prefect の ephemeral モードで単発実行する（常駐サーバ・ワーカーは持たない）:
     python -m flows.daily_transform
 
-流れ: landing 取り込み(EDINET/JPX形式C・直近分のみ、mufg-corporate-actions) →
+流れ: (s3 のとき)ikutylake の取り込み完了を待つ → landing 取り込み(EDINET/JPX形式C・直近分のみ、mufg-corporate-actions) →
 dbt build → 実行レポート生成 → S3 アップロード → Slack 通知 → landing 取り込み
 (JPX形式C・バックログ、JPX形式B・過去分バックフィル)。mufg-corporate-actionsは
 週次・軽量なためrecent/backlog分割対象外で常にdbt buildより前に置く。
@@ -71,6 +71,7 @@ from flows.load_mufg_corporate_actions import load_mufg_corporate_actions
 from flows.mart_transfer import write_build_marker
 from flows.notify import send_slack_notification, upload_report_to_s3
 from flows.test_violations import find_notify_worthy_violations, format_violation_message
+from flows.wait_for_lake import wait_for_lake
 from report.run_report import DbtOutcome, generate_report
 
 DBT_PROJECT_DIR = os.environ.get("DBT_PROJECT_DIR", "/app/dbt")
@@ -120,6 +121,18 @@ def ensure_data_dirs() -> None:
         Path(os.environ.get(env_var, default)).mkdir(parents=True, exist_ok=True)
     duckdb_path = Path(os.environ.get("DUCKDB_PATH", "/data/finance_dwh.duckdb"))
     duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+@task
+def wait_for_todays_lake() -> str | None:
+    """レイクが揃わないまま進むときは、後で失敗しても分かるように、その場で Slack へ出す。"""
+    note = wait_for_lake()
+    if note is not None:
+        get_run_logger().warning(note)
+        webhook = os.environ.get("SLACK_WEBHOOK_URL")
+        if webhook:
+            send_slack_notification(webhook, note, logging.getLogger("finance-dwh.notify"))
+    return note
 
 
 @task
@@ -206,14 +219,15 @@ def _outcome(result: DbtBuildResult) -> DbtOutcome:
 
 
 @task
-def build_report(result: DbtBuildResult) -> tuple[str, str]:
+def build_report(result: DbtBuildResult, lake_note: str | None = None) -> tuple[str, str]:
     """実行レポート HTML と Slack 用サマリを作る。DB 接続不可等でも落とさない。"""
     logger = get_run_logger()
     try:
-        return generate_report(_outcome(result))
+        html, summary = generate_report(_outcome(result), lake_note=lake_note)
     except Exception as e:  # noqa: BLE001
         logger.error(f"実行レポートの生成に失敗しました: {e}")
-        return "", build_summary_text(result)
+        html, summary = "", build_summary_text(result)
+    return html, summary if lake_note is None else f"{summary}\n{lake_note}"
 
 
 @task
@@ -267,6 +281,8 @@ def daily_transform() -> str:
     ensure_data_dirs()
     # ir-disclosure-dlの書類一覧を、このフローの間は1回だけ読む(flows/lake_ir_index.py参照)
     enable_ir_docs_run_cache()
+    # レイクの原本の一覧は最初に読むときに作るので、読む前に待つ
+    lake_note = wait_for_todays_lake()
 
     loaded = load_edinet_csv_facts_recent()
     logger.info(f"landing 取り込み(EDINET・直近分): {loaded['dates']} 日 / {loaded['rows']} 行")
@@ -306,7 +322,7 @@ def daily_transform() -> str:
     # mart 転送サービス(finance-dwh-mart-transfer)が、失敗した日のmartをVPSへ送らないための印
     write_build_marker(result.ok)
 
-    html, summary = build_report(result)
+    html, summary = build_report(result, lake_note)
     summary = publish_and_notify(html, summary)
     notify_test_violations()
 
