@@ -137,6 +137,11 @@ fundamentals as (
         eps_ttm, sales_ttm,
         period_end_cum_adj, shares_period_end_cum_adj
     from {{ ref('mart__jpx_edinet__disclosed_fundamentals') }}
+    -- 同じ日時に複数の期の書類が出ることがある（訂正の一括提出など）。期末が最も新しい書類に
+    -- 絞る（ASOF JOINが同じキーの行から任意の1行を選ばないようにするため）。
+    qualify row_number() over (
+        partition by jpx_code, submit_date_time order by period_end desc nulls last, doc_id desc
+    ) = 1
 ),
 
 -- PBR用のBPSの時系列（2026-11-05追加）: BPSは年次にしか載らないため、直近の開示が
@@ -155,7 +160,8 @@ bps_events as (
         case when bps is not null then 3 else 1 end  as prio,
         bps                                          as bps_pe,
         period_end_cum_adj                           as pe_cum_adj,
-        'edinet'                                     as basis
+        'edinet'                                     as basis,
+        doc_id                                       as tie_key
     from {{ ref('mart__jpx_edinet__disclosed_fundamentals') }}
     union all
     select
@@ -165,7 +171,8 @@ bps_events as (
         case when bps_estimated is not null then 2 else 0 end as prio,
         bps_estimated                                as bps_pe,
         period_end_cum_adj                           as pe_cum_adj,
-        case when estimate_status = 'direct' then 'tanshin_direct' else 'tanshin_estimated' end as basis
+        case when estimate_status = 'direct' then 'tanshin_direct' else 'tanshin_estimated' end as basis,
+        null                                         as tie_key
     from {{ ref('intermediate__ir_disclosure__bps_estimates') }}
     -- 推定できなかった理由が「純資産が大きく動いた」(ratio_out_of_range)なら、古い年次のBPSは
     -- 当てにならないのでNULLの行として採用する。純資産が取れない・前期の年次が無い等の
@@ -188,8 +195,16 @@ bps_timeline as (
             order by disclosed_at, period_end, prio
             rows between unbounded preceding and current row
         ) as best
-    from bps_events
-    where period_end is not null
+    -- 同じ日時の行は、期末と優先順位が最も高い1行に絞ってから持ち越す（残すと、ASOF JOINが
+    -- 持ち越しの途中の行を選びうる）。他の行は後の日にも勝たないので、値は変わらない。
+    from (
+        select * from bps_events
+        where period_end is not null
+        qualify row_number() over (
+            partition by jpx_code, disclosed_at
+            order by period_end desc, prio desc, tie_key desc nulls last, bps_pe desc nulls last
+        ) = 1
+    )
 ),
 
 -- 配当（実績・直近12か月）の時系列（2026-11-12追加、#108）: 半期報告書に1株当たり配当額が
@@ -209,7 +224,8 @@ dividend_events as (
         case when dividend_per_share_ttm is not null then 3 else 1 end as prio,
         dividend_per_share_ttm                                    as div_ttm,
         shares_period_end_cum_adj                                 as div_cum_adj,
-        'edinet'                                                  as basis
+        'edinet'                                                  as basis,
+        doc_id                                                    as tie_key
     from {{ ref('mart__jpx_edinet__disclosed_fundamentals') }}
     union all
     select
@@ -219,7 +235,8 @@ dividend_events as (
         2                                                         as prio,
         dividend_ttm                                              as div_ttm,
         shares_period_end_cum_adj                                 as div_cum_adj,
-        'tanshin'                                                 as basis
+        'tanshin'                                                 as basis,
+        null                                                      as tie_key
     from {{ ref('intermediate__ir_disclosure__dividend_ttm') }}
     where dividend_ttm_status = 'ok'
 ),
@@ -237,8 +254,15 @@ dividend_timeline as (
             order by disclosed_at, period_end, prio
             rows between unbounded preceding and current row
         ) as best
-    from dividend_events
-    where period_end is not null
+    -- bps_timelineと同じく、同じ日時の行は1行に絞ってから持ち越す。
+    from (
+        select * from dividend_events
+        where period_end is not null
+        qualify row_number() over (
+            partition by jpx_code, disclosed_at
+            order by period_end desc, prio desc, tie_key desc nulls last, div_ttm desc nulls last
+        ) = 1
+    )
 ),
 
 -- 配当（予想・当期の年間配当）の時系列（#108、2026-12-20に業績予想修正を追加 #165）: 会社が直近に
