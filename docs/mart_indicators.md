@@ -74,7 +74,7 @@ mart層の各指標について、どのような計算式・ソースで集計�
 | `mart__edinet__financial_indicators` | 図1のとおり開示1件=1行。TTM補正なし（開示値そのまま） |
 | `mart__jpx_edinet__disclosed_fundamentals` | 図1の行に図2のTTM列を付与 |
 | `mart__jpx_edinet__daily_valuation_indicators` | 図3。開示を`t`ごとにASOF JOIN |
-| `mart__jpx_edinet__quarterly_fundamentals` | EDINET + 決算短信（`q1`/`q2_half`/`q3`/`annual`）のUNION ALL。TTM補正なし。一意化は`is_preferred_actuals` |
+| `mart__jpx_edinet__quarterly_fundamentals` | EDINET + 決算短信（`q1`/`q2_half`/`q3`/`annual`）のUNION ALL。TTM補正なし。一意化は`is_preferred_actuals`（同じ日時に複数あれば値の入っている行） |
 | `mart__edinet__reit_*` / `etf_*` | fiscal_year・`period_type`の概念なし。grainは`period_end`（決算期末） |
 
 ## mart__edinet__financial_indicators
@@ -688,3 +688,9 @@ REIT（投資法人）の銘柄×取引日ごとのバリュエーション指�
   `..._sane`（警告、pbrが0.2〜5の外・利回りが30%超の銘柄を一覧）、`..._interim`（中間期の行を持つ投資法人の
   直近12か月の値が、いずれかの決算期の値と一致）。
 
+
+## 同じ日時の開示が複数あるとき
+
+訂正の一括提出などで、1銘柄に同じ日時の書類が複数期分あることがある（決算短信も同じ日に複数期が出る）。
+日次マートは**期末が最も新しいもの**を使い、期末も同じなら`doc_id`などの決まった順で1つに絞る。
+行の並び順に任せると、ビルドのたびに値が変わる。

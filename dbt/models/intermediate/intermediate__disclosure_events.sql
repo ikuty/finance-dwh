@@ -89,5 +89,6 @@ select
 from labeled
 qualify row_number() over (
     partition by jpx_code, period_end
-    order by visible_from, case source when 'tanshin' then 0 else 1 end
+    -- 同じ日の決算短信に、期種が取れた行と取れない行があれば、取れた行を採る
+    order by visible_from, case source when 'tanshin' then 0 else 1 end, period_type nulls last
 ) = 1
