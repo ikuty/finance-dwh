@@ -113,6 +113,11 @@ select
     *,
     row_number() over (
         partition by edinet_code, period_end
-        order by case when source = 'edinet' then 0 else 1 end, disclosed_at desc
+        order by case when source = 'edinet' then 0 else 1 end, disclosed_at desc,
+            -- 同じ日時に複数あるときは、値の入っている行を採る。残りは結果を固定するための順。
+            (eps is not null)::int + (bps is not null)::int + (sales is not null)::int
+                + (forecast_eps is not null)::int desc,
+            eps desc nulls last, sales desc nulls last, bps desc nulls last,
+            forecast_eps desc nulls last, forecast_period_end desc nulls last, period_type
     ) = 1 as is_preferred_actuals
 from combined
