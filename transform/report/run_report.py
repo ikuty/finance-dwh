@@ -15,6 +15,7 @@ DuckDB はサーバを持たず、cleansed の Parquet ファイルを都度 `re
 from __future__ import annotations
 
 import datetime
+import html
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -156,7 +157,7 @@ def _dbt_phrase(dbt: DbtOutcome) -> str:
     return f"PASS={dbt.passed} WARN={dbt.warned} ERROR={dbt.errored} SKIP={dbt.skipped}"
 
 
-def render_html(data: ReportData, dbt: DbtOutcome) -> str:
+def render_html(data: ReportData, dbt: DbtOutcome, lake_note: str | None = None) -> str:
     status_class = "ok" if dbt.ok else "ng"
     status_text = "✅ 成功" if dbt.ok else "❌ 失敗"
 
@@ -174,6 +175,8 @@ def render_html(data: ReportData, dbt: DbtOutcome) -> str:
             f'<tr><td>JPX 日次OHLC(簡易) 銘柄数</td><td class="num">{_fmt_count(data.jpx_daily_ohlc_code_count)}</td></tr>',
         ]
     )
+
+    lake_line = "" if lake_note is None else f'<br>\n  <span class="ng">{html.escape(lake_note)}</span>'
 
     return f"""<!doctype html>
 <html lang="ja">
@@ -200,7 +203,7 @@ def render_html(data: ReportData, dbt: DbtOutcome) -> str:
   生成: {data.generated_at.strftime("%Y-%m-%d %H:%M:%S %Z")}<br>
   dbt: <span class="{status_class}">{status_text}</span>
   &nbsp;{_dbt_phrase(dbt)}
-  &nbsp;/ {dbt.duration_s:.1f}s
+  &nbsp;/ {dbt.duration_s:.1f}s{lake_line}
 </div>
 <h2>層別行数</h2>
 <table>
@@ -239,6 +242,7 @@ def generate_report(
     cleansed_root: str | None = None,
     mart_root: str | None = None,
     intermediate_root: str | None = None,
+    lake_note: str | None = None,
 ) -> tuple[str, str]:
     """レポート HTML と Slack 用の短いサマリ文字列を返す。"""
     root = Path(cleansed_root or CLEANSED_ROOT)
@@ -249,4 +253,4 @@ def generate_report(
         data = collect_report_data(con, root, mroot, iroot)
     finally:
         con.close()
-    return render_html(data, dbt), summary_text(data, dbt)
+    return render_html(data, dbt, lake_note), summary_text(data, dbt)
