@@ -130,6 +130,36 @@ with prices as (
     from {{ ref('intermediate__jpx__daily_prices_adjusted') }}
 ),
 
+-- 移動平均（5・25・75日）。分割・併合をまたいでも段差が出ないよう、銘柄の最新の取引日の株式数
+-- 基準にそろえた終値（close_split_adjusted。最新の日はcloseと同じ）で計算する。累積調整係数を
+-- 最新の日の係数で割るのは、公表済みでまだ権利落ち日が来ていない分割を最新の値に掛けないため。
+-- 日数は終値のある日だけを数え、足りない間はNULL。終値の無い日の行もNULL。
+split_adjusted_closes as (
+    select
+        code,
+        file_date,
+        close * (file_date_cum_adj / first_value(file_date_cum_adj) over (
+            partition by code order by file_date desc
+        )) as close_split_adjusted
+    from prices
+),
+
+moving_averages as (
+    select
+        code as ma_code,
+        file_date as ma_date,
+        close_split_adjusted,
+        case when count(*) over w5 = 5 then avg(close_split_adjusted) over w5 end as ma_5,
+        case when count(*) over w25 = 25 then avg(close_split_adjusted) over w25 end as ma_25,
+        case when count(*) over w75 = 75 then avg(close_split_adjusted) over w75 end as ma_75
+    from split_adjusted_closes
+    where close_split_adjusted is not null
+    window
+        w5 as (partition by code order by file_date rows between 4 preceding and current row),
+        w25 as (partition by code order by file_date rows between 24 preceding and current row),
+        w75 as (partition by code order by file_date rows between 74 preceding and current row)
+),
+
 fundamentals as (
     select
         jpx_code, doc_id, submit_date_time,
@@ -336,6 +366,7 @@ daily as (
         p.file_date,
         p.close,
         p.file_date_cum_adj,
+        m.close_split_adjusted, m.ma_5, m.ma_25, m.ma_75,
         f.doc_id,
         f.eps, f.bps, f.sales, f.shares_outstanding, f.dividend_per_share,
         f.eps_ttm, f.sales_ttm,
@@ -347,6 +378,9 @@ daily as (
         fe.fc_value, fe.fc_cum_adj, fe.fc_period_end, fe.fc_basis,
         dt.best.period_end as disc_period_end, dt.best.fiscal_quarter as disc_fiscal_quarter
     from prices p
+    left join moving_averages m
+        on p.code = m.ma_code
+        and p.file_date = m.ma_date
     asof left join fundamentals f
         on p.code = f.jpx_code
         and f.submit_date_time <= p.file_date
@@ -380,6 +414,10 @@ select
     jpx_code,
     file_date,
     close,
+    close_split_adjusted,
+    ma_5,
+    ma_25,
+    ma_75,
     doc_id,
     case when period_end_cum_adj is not null and file_date_cum_adj is not null and file_date_cum_adj != 0
         then period_end_cum_adj / file_date_cum_adj end as adj_ratio,
