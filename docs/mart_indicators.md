@@ -422,6 +422,8 @@ issue #83）。決算期末日時点の「実際の」株数・「実際に支�
 | 列名 | 説明 | 計算式 |
 |---|---|---|
 | `close` | 当日終値（raw、無調整） | `coalesce(pm_close, am_close)`（後場引け優先） |
+| `close_split_adjusted` | 銘柄の最新の取引日の株式数基準にそろえた終値。最新の日は`close`と同じ | `close × (当日の累積調整係数 ÷ 最新の取引日の累積調整係数)` |
+| `ma_5` / `ma_25` / `ma_75` | 移動平均（単純）。`close`ではなく`close_split_adjusted`と比べる | 当日を含む、終値のある直近5・25・75日の`close_split_adjusted`の平均。日数が足りない間と終値の無い日はNULL |
 | `adj_ratio` | 分割・併合調整比率 | 上表参照 |
 | `eps_adjusted` / `bps_adjusted` | 調整後EPS/BPS（累積値そのまま、TTM補正前）。`bps_adjusted`は`pbr`と同じBPS（`pbr_basis`参照） | `eps or bps × adj_ratio` |
 | `shares_adj_ratio` | 株数・配当用の調整比率 | 上表参照 |
