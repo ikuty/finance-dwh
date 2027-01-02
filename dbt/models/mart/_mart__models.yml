@@ -309,6 +309,14 @@ models:
         data_tests: [not_null]
       - name: close
         description: "当日の終値（raw、無調整。当日自身の基準なので調整不要）。"
+      - name: close_split_adjusted
+        description: >
+          銘柄の最新の取引日の株式数基準にそろえた終値（分割・併合調整済み。最新の日はcloseと同じ）。
+          移動平均と比べるときはcloseではなくこの列を使う。他の*_adjusted（当日の株式数基準）とは基準が違う。
+      - name: ma_5 / ma_25 / ma_75
+        description: >
+          close_split_adjustedの単純移動平均。当日を含む、終値のある直近5・25・75日。日数が足りない間と
+          終値の無い日はNULL。分割・併合が起きると過去の値も新しい基準にそろう。
       - name: doc_id
         description: "この取引日時点で「参照可能な最新の開示」と判定された書類のID。fiscal_year/period_type/submit_date_time等の開示メタデータや、eps/bps/sales/shares_outstanding/dividend_per_shareの無調整値が必要な場合はmart__jpx_edinet__disclosed_fundamentalsとdoc_idで結合する。"
       - name: adj_ratio
